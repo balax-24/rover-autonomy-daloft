@@ -1,0 +1,1312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Daloft Aerospace — Flight Companion GCS</title>
+  <style>
+    :root {
+      --bg: #07090d;
+      --bg-elev: #0e121a;
+      --bg-inset: #141a25;
+      --bg-input: #0a0e15;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f1f5f9;
+      --text-dim: #94a3b8;
+      --text-faint: #64748b;
+      --crimson: #d92332;
+      --emerald: #10b981;
+      --emerald-bg: rgba(16, 185, 129, 0.14);
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.14);
+      --sky: #38bdf8;
+      --sky-bg: rgba(56, 189, 248, 0.14);
+      --rose: #fb7185;
+      --rose-bg: rgba(244, 63, 94, 0.15);
+      --radius: 14px;
+      --radius-sm: 10px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, "Helvetica Neue", Arial, sans-serif;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(900px 420px at 8% -10%, rgba(217, 35, 50, 0.11), transparent 60%),
+        radial-gradient(760px 380px at 95% -5%, rgba(56, 189, 248, 0.08), transparent 58%),
+        linear-gradient(rgba(255, 255, 255, 0.016) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.016) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 28px 28px, 28px 28px;
+      color: var(--text);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.42;
+    }
+
+    .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+    /* Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(7, 9, 13, 0.9);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar::before {
+      content: "";
+      display: block;
+      height: 2px;
+      background: linear-gradient(90deg, var(--crimson) 0%, #ef4444 40%, rgba(56, 189, 248, 0.6) 100%);
+    }
+
+    .topbar-inner {
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: 10px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+
+    .logo-frame {
+      background: #ffffff;
+      border-radius: 8px;
+      padding: 5px 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+      flex-shrink: 0;
+    }
+
+    .logo-frame img { height: 22px; width: auto; display: block; }
+    .brand-copy { min-width: 0; }
+    .brand-title { font-size: 0.95rem; font-weight: 700; letter-spacing: 0.03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .brand-sub { font-size: 0.71rem; color: var(--text-dim); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .header-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 0.71rem;
+      font-weight: 700;
+      font-family: var(--mono);
+      letter-spacing: 0.04em;
+      border: 1px solid var(--border);
+      background: var(--bg-inset);
+      color: var(--text-dim);
+      white-space: nowrap;
+    }
+
+    .badge-ok { color: var(--emerald); background: var(--emerald-bg); border-color: rgba(16, 185, 129, 0.35); }
+    .badge-warn { color: var(--amber); background: var(--amber-bg); border-color: rgba(245, 158, 11, 0.38); }
+    .badge-bad { color: var(--rose); background: var(--rose-bg); border-color: rgba(244, 63, 94, 0.4); }
+    .badge-sky { color: var(--sky); background: var(--sky-bg); border-color: rgba(56, 189, 248, 0.38); }
+
+    .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; flex-shrink: 0; }
+
+    /* Shell */
+    .shell { max-width: 1260px; margin: 0 auto; padding: 14px 16px 40px; display: grid; gap: 14px; }
+
+    /* Authority Ribbon */
+    .authority-ribbon {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 15px;
+      border-radius: var(--radius);
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--amber);
+    }
+
+    .authority-ribbon.owner-onboard { border-left-color: var(--emerald); background: linear-gradient(90deg, rgba(16, 185, 129, 0.1), var(--bg-elev) 45%); }
+    .authority-ribbon.owner-priming { border-left-color: var(--sky); background: linear-gradient(90deg, rgba(56, 189, 248, 0.1), var(--bg-elev) 45%); }
+    .authority-ribbon.owner-latched { border-left-color: var(--crimson); background: linear-gradient(90deg, rgba(217, 35, 50, 0.16), var(--bg-elev) 45%); }
+    .authority-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .authority-title { font-size: 0.85rem; font-weight: 700; letter-spacing: 0.02em; }
+    .authority-desc { font-size: 0.78rem; color: var(--text-dim); }
+
+    /* Stepper */
+    .stepper-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 15px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .stepper-track { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+    @media (max-width: 660px) { .stepper-track { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+    .step-node {
+      background: var(--bg-inset);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .step-idx {
+      width: 20px; height: 20px; border-radius: 6px;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-family: var(--mono); font-size: 0.7rem; font-weight: 700;
+      background: rgba(255, 255, 255, 0.06); color: var(--text-dim); flex-shrink: 0;
+    }
+
+    .step-label { font-size: 0.75rem; font-weight: 600; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .step-node.is-done { border-color: rgba(16, 185, 129, 0.35); }
+    .step-node.is-done .step-idx { background: var(--emerald-bg); color: var(--emerald); }
+    .step-node.is-done .step-label { color: var(--text); }
+    .step-node.is-active { border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.08); }
+    .step-node.is-active .step-idx { background: var(--sky); color: #07090d; }
+    .step-node.is-active .step-label { color: #ffffff; }
+    .step-node.is-warn { border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.1); }
+    .step-node.is-warn .step-idx { background: var(--amber); color: #07090d; }
+    .step-node.is-warn .step-label { color: #fef3c7; }
+
+    /* Cards & Layout */
+    .card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .card-title { margin: 0; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--text-dim); }
+
+    .bento { display: grid; grid-template-columns: 1fr; gap: 14px; }
+    @media (min-width: 940px) { .bento { grid-template-columns: 1.18fr 0.82fr; align-items: start; } }
+    .col-stack { display: grid; gap: 14px; min-width: 0; }
+
+    /* Hardware Link Strip */
+    .endpoint-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px 10px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--text-dim);
+    }
+
+    .endpoint-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+    .endpoint-item strong { color: var(--text); font-weight: 600; }
+
+    /* Telemetry Grid + Attitude Instrument */
+    .telem-top {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+
+    @media (min-width: 620px) {
+      .telem-top { grid-template-columns: 148px 1fr; align-items: stretch; }
+    }
+
+    .horizon-box {
+      background: var(--bg-inset);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+
+    .horizon-svg {
+      width: 92px;
+      height: 92px;
+      border-radius: 50%;
+      border: 2px solid var(--border-strong);
+      background: #070b12;
+      overflow: hidden;
+    }
+
+    .horizon-readout {
+      font-family: var(--mono);
+      font-size: 0.69rem;
+      color: var(--text-dim);
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .telem-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    @media (min-width: 560px) { .telem-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (min-width: 1060px) { .telem-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+
+    .tile {
+      background: var(--bg-inset);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 9px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .tile-k { font-size: 0.65rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-faint); }
+    .tile-v { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 0.9rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tile-sub { font-family: var(--mono); font-size: 0.67rem; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .reason-panel {
+      background: var(--bg-inset);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .reason-panel-label { font-family: var(--mono); font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-faint); }
+    .reason-panel-text { font-size: 0.9rem; font-weight: 500; word-break: break-word; }
+
+    /* Gates */
+    .gates-grid { display: grid; grid-template-columns: 1fr; gap: 7px; }
+    @media (min-width: 520px) { .gates-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+    .gate-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 10px; border-radius: var(--radius-sm);
+      background: var(--bg-inset); border: 1px solid var(--border); min-width: 0;
+    }
+    .gate-row.is-fail { border-color: rgba(244, 63, 94, 0.42); background: rgba(244, 63, 94, 0.06); }
+    .gate-label { font-size: 0.8rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Polished Text Boxes */
+    .input-shell {
+      display: flex; align-items: center; gap: 8px; min-height: 48px;
+      padding: 4px 6px 4px 12px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: 11px;
+      transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+    }
+
+    .input-shell:hover { border-color: rgba(255, 255, 255, 0.28); }
+    .input-shell:focus-within { border-color: var(--sky); box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16); background: #0d131d; }
+    .input-icon { color: var(--text-faint); flex-shrink: 0; display: inline-flex; }
+    .input-shell:focus-within .input-icon { color: var(--sky); }
+
+    .input-clean {
+      width: 100%; min-width: 0; border: none; background: transparent;
+      color: var(--text); font-family: var(--mono); font-size: 0.88rem; outline: none; padding: 6px 0;
+    }
+    .input-clean::placeholder { color: var(--text-faint); font-family: var(--sans); }
+
+    .input-chip-btn {
+      min-height: 36px; padding: 0 11px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg-inset);
+      color: var(--text-dim); font-size: 0.74rem; font-weight: 600; cursor: pointer;
+      touch-action: manipulation; flex-shrink: 0;
+    }
+    .input-chip-btn:hover { background: rgba(255, 255, 255, 0.1); color: var(--text); }
+
+    .field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .field-label { font-size: 0.73rem; font-weight: 600; color: var(--text-dim); font-family: var(--mono); }
+
+    .dim-grid { display: grid; grid-template-columns: 1fr; gap: 9px; }
+    @media (min-width: 500px) { .dim-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+    .dim-field { display: flex; flex-direction: column; gap: 5px; }
+    .dim-field label { font-size: 0.73rem; font-weight: 600; color: var(--text-dim); }
+
+    .dim-box {
+      display: flex; align-items: center; min-height: 44px; padding: 0 10px 0 12px;
+      background: var(--bg-input); border: 1px solid var(--border-strong); border-radius: 10px;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .dim-box:focus-within { border-color: var(--sky); box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.15); }
+    .dim-box input {
+      width: 100%; min-width: 0; border: none; background: transparent;
+      color: var(--text); font-family: var(--mono); font-variant-numeric: tabular-nums;
+      font-size: 0.9rem; font-weight: 600; outline: none;
+    }
+    .dim-box input::placeholder { color: var(--text-faint); font-weight: 400; }
+    .dim-unit {
+      font-family: var(--mono); font-size: 0.71rem; font-weight: 700; color: var(--text-faint);
+      padding-left: 8px; border-left: 1px solid var(--border); margin-left: 8px; user-select: none;
+    }
+
+    /* Action Buttons */
+    .btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+    .btn-full { grid-column: 1 / -1; }
+
+    .btn {
+      min-height: 48px; padding: 8px 12px; border-radius: 10px;
+      border: 1px solid var(--border-strong); background: var(--bg-inset); color: var(--text);
+      font-size: 0.85rem; font-weight: 700; cursor: pointer; touch-action: manipulation;
+      display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+      transition: transform 0.08s ease, filter 0.15s ease, opacity 0.15s ease;
+    }
+    .btn:hover:not(:disabled) { filter: brightness(1.1); }
+    .btn:active:not(:disabled) { transform: scale(0.985); }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-sub { font-family: var(--mono); font-size: 0.65rem; font-weight: 600; opacity: 0.86; }
+    .btn-prepare { background: linear-gradient(180deg, #0ea5e9, #0284c7); border-color: rgba(56, 189, 248, 0.55); color: #fff; }
+    .btn-engage { background: linear-gradient(180deg, #10b981, #059669); border-color: rgba(52, 211, 153, 0.55); color: #fff; }
+    .btn-manual { background: linear-gradient(180deg, #f59e0b, #d97706); border-color: rgba(251, 191, 36, 0.6); color: #07090d; }
+    .btn-abort { background: linear-gradient(180deg, #e11d48, #be123c); border-color: rgba(251, 113, 133, 0.55); color: #fff; }
+    .btn-secondary { background: var(--bg-inset); border-color: var(--border-strong); color: var(--text); }
+
+    .feedback-box { padding: 10px 12px; border-radius: 10px; font-family: var(--mono); font-size: 0.79rem; display: none; word-break: break-word; }
+    .feedback-box.visible { display: block; }
+    .feedback-box.ok { background: var(--emerald-bg); border: 1px solid rgba(16, 185, 129, 0.4); color: #a7f3d0; }
+    .feedback-box.err { background: var(--rose-bg); border: 1px solid rgba(244, 63, 94, 0.45); color: #fecdd3; }
+
+    /* Camera HUD */
+    .hud-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .seg-group { display: inline-flex; padding: 3px; border-radius: 9px; background: var(--bg-input); border: 1px solid var(--border); gap: 3px; }
+    .seg-btn { min-height: 32px; min-width: 38px; padding: 0 10px; border: none; border-radius: 7px; background: transparent; color: var(--text-dim); font-family: var(--mono); font-size: 0.75rem; font-weight: 700; cursor: pointer; touch-action: manipulation; }
+    .seg-btn.active { background: var(--crimson); color: #ffffff; }
+
+    .hud-viewport {
+      position: relative; width: 100%; aspect-ratio: 16 / 9;
+      background: #05070a; border: 1px solid var(--border-strong); border-radius: 11px;
+      overflow: hidden; display: flex; align-items: center; justify-content: center;
+    }
+    .hud-viewport img { width: 100%; height: 100%; object-fit: contain; transition: transform 0.2s ease; }
+    .hud-placeholder { text-align: center; padding: 20px; color: var(--text-faint); font-family: var(--mono); font-size: 0.78rem; }
+    .hud-reticle { pointer-events: none; position: absolute; inset: 12px; border: 1px dashed rgba(255, 255, 255, 0.08); border-radius: 6px; }
+    .hud-target-dot {
+      pointer-events: none; position: absolute; width: 16px; height: 16px;
+      border: 2px solid var(--emerald); border-radius: 50%; transform: translate(-50%, -50%);
+      box-shadow: 0 0 12px rgba(16, 185, 129, 0.75); display: none;
+    }
+
+    /* Events & FC Console */
+    .tab-row { display: flex; gap: 6px; }
+    .events-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+    .event-row {
+      background: var(--bg-inset); border: 1px solid var(--border); border-radius: 9px;
+      padding: 8px 10px; display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: baseline; font-size: 0.8rem;
+    }
+    .event-time { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 0.71rem; color: var(--sky); white-space: nowrap; }
+    .event-msg { color: var(--text); word-break: break-word; }
+    .empty-box { padding: 14px; text-align: center; color: var(--text-faint); font-size: 0.8rem; border: 1px dashed var(--border); border-radius: 9px; background: var(--bg-inset); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="logo-frame">
+          <img alt="Daloft Aerospace" src="data:image/png;base64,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" />
+        </span>
+        <div class="brand-copy">
+          <div class="brand-title">Daloft Flight Companion GCS</div>
+          <div class="brand-sub">MAVLink 2 FC Heartbeat • AprilTag Follow • Onboard / Manual Takeover</div>
+        </div>
+      </div>
+
+      <div class="header-badges">
+        <span class="badge" id="hdr-source">SOURCE: --</span>
+        <span class="badge" id="hdr-owner">OWNER: PILOT / FC</span>
+        <span class="badge" id="hdr-poll"><span class="pulse-dot"></span><span id="hdr-poll-text">CONNECTING</span></span>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="authority-ribbon" id="authority-ribbon" role="note" aria-label="Control Authority Status">
+      <div class="authority-copy">
+        <span class="authority-title" id="authority-title">WAITING FOR REAL FC HEARTBEAT...</span>
+        <span class="authority-desc" id="authority-desc">Connect flight controller &amp; camera. Pilot RC retains direct hardware takeover at all times.</span>
+      </div>
+      <span class="badge badge-warn" id="control-mode-badge">--</span>
+    </section>
+
+    <section class="stepper-card" aria-label="Mission Lifecycle">
+      <div class="card-head">
+        <h2 class="card-title">Mission Lifecycle</h2>
+        <span class="badge badge-sky" id="phase-pill">--</span>
+      </div>
+      <div class="stepper-track">
+        <div class="step-node" data-step="idle"><span class="step-idx">1</span><span class="step-label">Standby / Precheck</span></div>
+        <div class="step-node" data-step="ready_to_engage"><span class="step-idx">2</span><span class="step-label">Onboard Prime</span></div>
+        <div class="step-node" data-step="searching"><span class="step-idx">3</span><span class="step-label">Search Rover</span></div>
+        <div class="step-node" data-step="following"><span class="step-idx">4</span><span class="step-label">Follow AprilTag</span></div>
+        <div class="step-node" data-step="landing_review"><span class="step-idx">5</span><span class="step-label">Deck QR Eval</span></div>
+      </div>
+    </section>
+
+    <div class="bento">
+      <!-- Left Column -->
+      <div class="col-stack">
+        <section class="card" aria-label="FC Heartbeat and Telemetry">
+          <div class="card-head">
+            <h2 class="card-title">FC Heartbeat &amp; Aircraft Telemetry</h2>
+            <span class="badge num" id="last-updated">Waiting...</span>
+          </div>
+
+          <div class="endpoint-strip">
+            <span class="endpoint-item">MAVLink: <strong id="ep-telem">--</strong></span>
+            <span class="endpoint-item">Camera: <strong id="ep-cam">--</strong></span>
+            <span class="endpoint-item">FC State: <strong id="ep-fc-state">--</strong></span>
+            <span class="endpoint-item">Gimbal: <strong id="ep-gimbal">--</strong></span>
+            <span class="endpoint-item">Detector: <strong id="ep-detector">--</strong></span>
+          </div>
+
+          <div class="telem-top">
+            <div class="horizon-box" aria-label="Attitude Indicator">
+              <svg class="horizon-svg" viewBox="0 0 100 100">
+                <g id="att-group" transform="rotate(0 50 50) translate(0 0)">
+                  <rect x="-50" y="-50" width="200" height="100" fill="#0c2d48" />
+                  <rect x="-50" y="50" width="200" height="100" fill="#2a1d17" />
+                  <line x1="-50" y1="50" x2="150" y2="50" stroke="#38bdf8" stroke-width="2" />
+                  <line x1="34" y1="35" x2="66" y2="35" stroke="rgba(255,255,255,0.4)" stroke-width="1" />
+                  <line x1="34" y1="65" x2="66" y2="65" stroke="rgba(255,255,255,0.4)" stroke-width="1" />
+                </g>
+                <path d="M 28 50 L 44 50 L 50 55 L 56 50 L 72 50" fill="none" stroke="#f59e0b" stroke-width="2.5" stroke-linecap="round" />
+              </svg>
+              <div class="horizon-readout" id="val-att">R: --° P: --° Y: --°</div>
+            </div>
+
+            <div class="telem-grid">
+              <div class="tile">
+                <span class="tile-k">FC Heartbeat</span>
+                <span class="tile-v" id="val-fc-link">--</span>
+                <span class="tile-sub" id="val-fc-hb">Rx: 0 | Age: --</span>
+              </div>
+              <div class="tile">
+                <span class="tile-k">Companion HB</span>
+                <span class="tile-v" id="val-comp-hb">0 pkts</span>
+                <span class="tile-sub">compid 191 Tx</span>
+              </div>
+              <div class="tile">
+                <span class="tile-k">Stack Match</span>
+                <span class="tile-v" id="val-stack">--</span>
+                <span class="tile-sub" id="val-stack-obs">Observed: --</span>
+              </div>
+              <div class="tile">
+                <span class="tile-k">Arm &amp; Mode</span>
+                <span class="tile-v" id="val-armed">--</span>
+                <span class="tile-sub" id="val-mode">Mode: --</span>
+              </div>
+              <div class="tile">
+                <span class="tile-k">GNSS / EKF</span>
+                <span class="tile-v" id="val-gps">--</span>
+                <span class="tile-sub" id="val-gps-sub">Sats: -- | HDOP: --</span>
+              </div>
+              <div class="tile">
+                <span class="tile-k">Battery</span>
+                <span class="tile-v" id="val-batt">--</span>
+                <span class="tile-sub" id="val-batt-v">-- V</span>
+              </div>
+              <div class="tile">
+                <span class="tile-k">Alt / Rangefinder</span>
+                <span class="tile-v" id="val-alt">--</span>
+                <span class="tile-sub" id="val-spd">RF: -- | Geofence: --</span>
+              </div>
+              <div class="tile">
+                <span class="tile-k">3D Pose / Setpoint</span>
+                <span class="tile-v" id="val-sp-state">HALTED</span>
+                <span class="tile-sub" id="val-sp-vec">0.00, 0.00, 0.00</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="reason-panel">
+            <span class="reason-panel-label">Preflight / Transition / Mode Ack Reason</span>
+            <span class="reason-panel-text" id="val-reason">Waiting for telemetry...</span>
+          </div>
+        </section>
+
+        <section class="card" aria-label="Real-Drone Preflight and Safety Gates">
+          <div class="card-head">
+            <h2 class="card-title">Hardware Preflight &amp; Safety Gates</h2>
+            <span class="badge" id="gates-summary">0 / 0 PASS</span>
+          </div>
+          <div class="gates-grid" id="gates-container">
+            <div class="empty-box">No gate telemetry received yet.</div>
+          </div>
+        </section>
+
+        <section class="card" aria-label="Onboard Camera HUD">
+          <div class="card-head">
+            <h2 class="card-title">Camera &amp; Marker HUD</h2>
+            <span class="badge" id="preview-badge">STOPPED</span>
+          </div>
+          <div class="hud-toolbar">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-secondary" id="preview-toggle" style="min-height:36px; padding:0 14px; flex-direction:row;">
+                <span id="preview-btn-text">Start Preview</span>
+              </button>
+              <span class="badge num" id="cam-fps-badge">CAM: --</span>
+            </div>
+            <div class="seg-group" role="group" aria-label="Display Zoom">
+              <button type="button" class="seg-btn active" data-zoom="1">1&times;</button>
+              <button type="button" class="seg-btn" data-zoom="2">2&times;</button>
+              <button type="button" class="seg-btn" data-zoom="3">3&times;</button>
+            </div>
+          </div>
+          <div class="hud-viewport">
+            <div class="hud-placeholder" id="preview-placeholder">Preview stopped — click Start Preview to inspect live RTSP / camera frames</div>
+            <img id="preview-frame" hidden alt="Latest onboard camera preview" />
+            <div class="hud-reticle" aria-hidden="true"></div>
+            <div class="hud-target-dot" id="hud-target-dot" aria-hidden="true"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Column -->
+      <div class="col-stack">
+        <section class="card" aria-label="Operator Authentication and Takeover Controls">
+          <div class="card-head">
+            <h2 class="card-title">Mission &amp; Takeover Deck</h2>
+            <span class="badge" id="latch-badge">LATCH: CLEAR</span>
+          </div>
+
+          <div>
+            <div class="field-label-row">
+              <label class="field-label" for="token-input">Operator Access Pass (X-Daloft-Token)</label>
+              <span class="badge" id="token-status">READY</span>
+            </div>
+            <div class="input-shell">
+              <span class="input-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
+                </svg>
+              </span>
+              <input
+                id="token-input"
+                class="input-clean"
+                type="password"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+                value="daloft_aero"
+                placeholder="Enter operator pass (daloft_aero)..."
+              />
+              <button type="button" class="input-chip-btn" id="toggle-token-btn">Show</button>
+              <button type="button" class="input-chip-btn" id="clear-token-btn">Clear</button>
+            </div>
+          </div>
+
+          <div class="btn-grid">
+            <button type="button" class="btn btn-prepare" id="btn-prepare">
+              <span>Prepare</span>
+              <span class="btn-sub">Disarmed Preflight</span>
+            </button>
+
+            <button type="button" class="btn btn-engage" id="btn-auto-launch">
+              <span>Auto Launch</span>
+              <span class="btn-sub" id="sub-auto-launch">ARM + Takeoff</span>
+            </button>
+
+            <button type="button" class="btn btn-engage btn-full" id="btn-engage">
+              <span>Onboard Takeover</span>
+              <span class="btn-sub" id="sub-engage">Request OFFBOARD / GUIDED (from Hover)</span>
+            </button>
+
+            <button type="button" class="btn btn-manual btn-full" id="btn-manual">
+              <span>Offboard Manual Takeover</span>
+              <span class="btn-sub">Immediate Setpoint Cutoff + Pilot Mode + Sortie Latch</span>
+            </button>
+
+            <button type="button" class="btn btn-abort" id="btn-abort">
+              <span>Abort</span>
+              <span class="btn-sub">Stop Companion</span>
+            </button>
+
+            <button type="button" class="btn btn-secondary" id="btn-reset-latch">
+              <span>Reset Latch</span>
+              <span class="btn-sub">Disarmed Ground Only</span>
+            </button>
+          </div>
+
+          <div class="feedback-box" id="action-feedback" role="status" aria-live="polite"></div>
+        </section>
+
+        <section class="card" aria-label="Rover and Deck Dimensions">
+          <div class="card-head">
+            <h2 class="card-title">Rover &amp; Deck Geometry</h2>
+            <span class="badge" id="geometry-badge">OPTIONAL</span>
+          </div>
+          <form id="geometry-form" style="display:grid; gap:10px;">
+            <div class="dim-grid" id="geometry-fields"></div>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+              <button type="submit" class="btn btn-secondary" style="min-height:42px; padding:0 16px; flex-direction:row;">
+                Save Dimensions
+              </button>
+              <output id="geometry-result" class="num" style="font-size:0.78rem; color:var(--text-dim);"></output>
+            </div>
+          </form>
+        </section>
+
+        <section class="card" aria-label="Events and FC Console">
+          <div class="card-head">
+            <h2 class="card-title">Events &amp; FC STATUSTEXT</h2>
+            <div class="tab-row">
+              <button type="button" class="seg-btn active" id="tab-events">Events (<span id="events-count">0</span>)</button>
+              <button type="button" class="seg-btn" id="tab-fc">FC Log (<span id="fc-count">0</span>)</button>
+            </div>
+          </div>
+          <ul class="events-list" id="events-list">
+            <li class="empty-box">No transitions recorded yet.</li>
+          </ul>
+          <ul class="events-list" id="fc-list" hidden>
+            <li class="empty-box">No FC STATUSTEXT messages received yet.</li>
+          </ul>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      const POLL_INTERVAL_MS = 750;
+      const TOKEN_STORAGE_KEY = 'daloft_operator_token';
+
+      const els = {
+        hdrSource: document.getElementById('hdr-source'),
+        hdrOwner: document.getElementById('hdr-owner'),
+        hdrPoll: document.getElementById('hdr-poll'),
+        hdrPollText: document.getElementById('hdr-poll-text'),
+        ribbon: document.getElementById('authority-ribbon'),
+        authTitle: document.getElementById('authority-title'),
+        authDesc: document.getElementById('authority-desc'),
+        ctrlModeBadge: document.getElementById('control-mode-badge'),
+        phasePill: document.getElementById('phase-pill'),
+        stepperNodes: document.querySelectorAll('.step-node'),
+        lastUpdated: document.getElementById('last-updated'),
+        epTelem: document.getElementById('ep-telem'),
+        epCam: document.getElementById('ep-cam'),
+        epFcState: document.getElementById('ep-fc-state'),
+        epGimbal: document.getElementById('ep-gimbal'),
+        epDetector: document.getElementById('ep-detector'),
+        attGroup: document.getElementById('att-group'),
+        valAtt: document.getElementById('val-att'),
+        fcLink: document.getElementById('val-fc-link'),
+        fcHb: document.getElementById('val-fc-hb'),
+        compHb: document.getElementById('val-comp-hb'),
+        stack: document.getElementById('val-stack'),
+        stackObs: document.getElementById('val-stack-obs'),
+        armed: document.getElementById('val-armed'),
+        mode: document.getElementById('val-mode'),
+        gps: document.getElementById('val-gps'),
+        gpsSub: document.getElementById('val-gps-sub'),
+        batt: document.getElementById('val-batt'),
+        battV: document.getElementById('val-batt-v'),
+        alt: document.getElementById('val-alt'),
+        spd: document.getElementById('val-spd'),
+        spState: document.getElementById('val-sp-state'),
+        spVec: document.getElementById('val-sp-vec'),
+        reason: document.getElementById('val-reason'),
+        gatesSummary: document.getElementById('gates-summary'),
+        gatesContainer: document.getElementById('gates-container'),
+        latchBadge: document.getElementById('latch-badge'),
+        tokenInput: document.getElementById('token-input'),
+        tokenStatus: document.getElementById('token-status'),
+        toggleTokenBtn: document.getElementById('toggle-token-btn'),
+        clearTokenBtn: document.getElementById('clear-token-btn'),
+        btnPrepare: document.getElementById('btn-prepare'),
+        btnAutoLaunch: document.getElementById('btn-auto-launch'),
+        subAutoLaunch: document.getElementById('sub-auto-launch'),
+        btnEngage: document.getElementById('btn-engage'),
+        subEngage: document.getElementById('sub-engage'),
+        btnManual: document.getElementById('btn-manual'),
+        btnAbort: document.getElementById('btn-abort'),
+        btnResetLatch: document.getElementById('btn-reset-latch'),
+        feedback: document.getElementById('action-feedback'),
+        eventsCount: document.getElementById('events-count'),
+        fcCount: document.getElementById('fc-count'),
+        eventsList: document.getElementById('events-list'),
+        fcList: document.getElementById('fc-list'),
+        tabEvents: document.getElementById('tab-events'),
+        tabFc: document.getElementById('tab-fc'),
+        previewToggle: document.getElementById('preview-toggle'),
+        previewBtnText: document.getElementById('preview-btn-text'),
+        previewBadge: document.getElementById('preview-badge'),
+        camFpsBadge: document.getElementById('cam-fps-badge'),
+        previewFrame: document.getElementById('preview-frame'),
+        previewPlaceholder: document.getElementById('preview-placeholder'),
+        hudDot: document.getElementById('hud-target-dot'),
+        zoomBtns: document.querySelectorAll('.seg-btn[data-zoom]'),
+        geoFields: document.getElementById('geometry-fields'),
+        geoForm: document.getElementById('geometry-form'),
+        geoResult: document.getElementById('geometry-result'),
+        geoBadge: document.getElementById('geometry-badge')
+      };
+
+      let pollInFlight = false;
+      let lastSuccessMs = 0;
+      let previewController = null;
+      let previewUrl = null;
+
+      function timeoutSignal(ms, parentSignal) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(function () { ctrl.abort(); }, ms);
+        if (parentSignal) {
+          if (parentSignal.aborted) { clearTimeout(timer); ctrl.abort(); }
+          else parentSignal.addEventListener('abort', function () { clearTimeout(timer); ctrl.abort(); }, { once: true });
+        }
+        return { signal: ctrl.signal, clear: function () { clearTimeout(timer); } };
+      }
+
+      // Tabs
+      els.tabEvents.addEventListener('click', function () {
+        els.tabEvents.classList.add('active');
+        els.tabFc.classList.remove('active');
+        els.eventsList.hidden = false;
+        els.fcList.hidden = true;
+      });
+      els.tabFc.addEventListener('click', function () {
+        els.tabFc.classList.add('active');
+        els.tabEvents.classList.remove('active');
+        els.fcList.hidden = false;
+        els.eventsList.hidden = true;
+      });
+
+      // Token
+      function updateTokenBadge() {
+        const val = els.tokenInput.value.trim();
+        if (val.length > 0) {
+          els.tokenStatus.textContent = 'READY';
+          els.tokenStatus.className = 'badge badge-ok';
+        } else {
+          els.tokenStatus.textContent = 'REQUIRED';
+          els.tokenStatus.className = 'badge badge-bad';
+        }
+      }
+      try {
+        const saved = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+        if (saved !== null) els.tokenInput.value = saved;
+      } catch (_) {}
+      updateTokenBadge();
+
+      els.tokenInput.addEventListener('input', function () {
+        try { sessionStorage.setItem(TOKEN_STORAGE_KEY, els.tokenInput.value); } catch (_) {}
+        updateTokenBadge();
+      });
+      els.toggleTokenBtn.addEventListener('click', function () {
+        const hidden = els.tokenInput.type === 'password';
+        els.tokenInput.type = hidden ? 'text' : 'password';
+        els.toggleTokenBtn.textContent = hidden ? 'Hide' : 'Show';
+      });
+      els.clearTokenBtn.addEventListener('click', function () {
+        els.tokenInput.value = '';
+        try { sessionStorage.removeItem(TOKEN_STORAGE_KEY); } catch (_) {}
+        updateTokenBadge();
+        els.tokenInput.focus();
+      });
+
+      // Geometry
+      const geometrySchema = [
+        { key: 'tag_edge_mm', label: 'AprilTag Edge', placeholder: 'e.g. 200' },
+        { key: 'qr_edge_mm', label: 'Deck QR Edge', placeholder: 'Optional' },
+        { key: 'deck_length_mm', label: 'Rover Deck Length', placeholder: 'Optional' },
+        { key: 'deck_width_mm', label: 'Rover Deck Width', placeholder: 'Optional' },
+        { key: 'deck_height_mm', label: 'Deck Height AGL', placeholder: 'Optional' }
+      ];
+      const geometryInputs = {};
+      geometrySchema.forEach(function (item) {
+        const wrap = document.createElement('div');
+        wrap.className = 'dim-field';
+        const lbl = document.createElement('label');
+        lbl.textContent = item.label;
+        lbl.setAttribute('for', 'dim-' + item.key);
+        const box = document.createElement('div');
+        box.className = 'dim-box';
+        const inp = document.createElement('input');
+        inp.id = 'dim-' + item.key;
+        inp.type = 'number';
+        inp.step = 'any';
+        inp.min = '0';
+        inp.required = false;
+        inp.placeholder = item.placeholder;
+        inp.addEventListener('input', function () {
+          els.geoBadge.textContent = 'MODIFIED';
+          els.geoBadge.className = 'badge badge-warn';
+        });
+        const unit = document.createElement('span');
+        unit.className = 'dim-unit';
+        unit.textContent = 'mm';
+        box.appendChild(inp);
+        box.appendChild(unit);
+        wrap.appendChild(lbl);
+        wrap.appendChild(box);
+        els.geoFields.appendChild(wrap);
+        geometryInputs[item.key] = inp;
+      });
+
+      fetch('/api/geometry')
+        .then(function (r) { return r.json(); })
+        .then(function (vals) {
+          let populated = false;
+          Object.entries(geometryInputs).forEach(function (pair) {
+            if (!pair[1].value && vals[pair[0]] != null) { pair[1].value = vals[pair[0]]; populated = true; }
+          });
+          if (populated) { els.geoBadge.textContent = 'SAVED'; els.geoBadge.className = 'badge badge-ok'; }
+        })
+        .catch(function () { els.geoResult.textContent = 'Saved dimensions unavailable'; });
+
+      els.geoForm.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        const token = els.tokenInput.value.trim();
+        if (!token) { els.geoResult.textContent = 'Enter operator pass first.'; els.tokenInput.focus(); return; }
+        const values = {};
+        Object.entries(geometryInputs).forEach(function (pair) {
+          const raw = pair[1].value.trim();
+          if (raw !== '') values[pair[0]] = Number(raw);
+        });
+        if (Object.keys(values).length === 0) {
+          els.geoResult.textContent = 'Enter at least one measurement (e.g. AprilTag Edge).';
+          geometryInputs.tag_edge_mm.focus();
+          return;
+        }
+        try {
+          const resp = await fetch('/api/geometry', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Daloft-Token': token },
+            body: JSON.stringify(values)
+          });
+          const data = await resp.json();
+          els.geoResult.textContent = data.reason || ('HTTP ' + resp.status);
+          els.geoBadge.textContent = resp.ok && data.ok ? 'SAVED' : 'ERROR';
+          els.geoBadge.className = resp.ok && data.ok ? 'badge badge-ok' : 'badge badge-bad';
+        } catch (_) {
+          els.geoResult.textContent = 'Save outcome unknown. Reload to verify.';
+          els.geoBadge.textContent = 'UNKNOWN';
+          els.geoBadge.className = 'badge badge-warn';
+        }
+      });
+
+      // Preview HUD
+      function clearPreviewImage() {
+        els.previewFrame.hidden = true;
+        els.previewFrame.removeAttribute('src');
+        els.previewPlaceholder.hidden = false;
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        previewUrl = null;
+      }
+
+      async function runPreviewLoop(ctrl) {
+        while (previewController === ctrl) {
+          const t = timeoutSignal(2500, ctrl.signal);
+          try {
+            const resp = await fetch('/api/preview.jpg', { cache: 'no-store', signal: t.signal });
+            t.clear();
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const blob = await resp.blob();
+            if (previewController !== ctrl) return;
+            if (previewUrl) URL.revokeObjectURL(previewUrl);
+            previewUrl = URL.createObjectURL(blob);
+            els.previewFrame.src = previewUrl;
+            els.previewFrame.hidden = false;
+            els.previewPlaceholder.hidden = true;
+            els.previewBadge.textContent = 'STREAM LIVE';
+            els.previewBadge.className = 'badge badge-ok';
+          } catch (_) {
+            t.clear();
+            if (previewController !== ctrl) return;
+            clearPreviewImage();
+            els.previewBadge.textContent = 'NO FRAME';
+            els.previewBadge.className = 'badge badge-warn';
+          }
+          await new Promise(function (resolve) { setTimeout(resolve, 500); });
+        }
+      }
+
+      els.previewToggle.addEventListener('click', function () {
+        if (previewController) {
+          previewController.abort();
+          previewController = null;
+          clearPreviewImage();
+          els.previewBtnText.textContent = 'Start Preview';
+          els.previewBadge.textContent = 'STOPPED';
+          els.previewBadge.className = 'badge';
+        } else {
+          previewController = new AbortController();
+          els.previewBtnText.textContent = 'Stop Preview';
+          els.previewBadge.textContent = 'CONNECTING';
+          els.previewBadge.className = 'badge badge-sky';
+          runPreviewLoop(previewController);
+        }
+      });
+
+      els.zoomBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const z = Number(btn.getAttribute('data-zoom') || '1');
+          els.previewFrame.style.transform = 'scale(' + z + ')';
+          els.zoomBtns.forEach(function (b) { b.classList.toggle('active', b === btn); });
+        });
+      });
+
+      function setTone(el, text, tone) {
+        el.textContent = text;
+        el.style.color = tone === 'ok' ? 'var(--emerald)' : tone === 'bad' ? 'var(--rose)' : tone === 'warn' ? 'var(--amber)' : tone === 'sky' ? 'var(--sky)' : 'var(--text)';
+      }
+
+      function formatGateName(k) {
+        return String(k).replace(/[_-]+/g, ' ').replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+      }
+
+      function updateStepper(phase) {
+        const mapped = (phase === 'arming' || phase === 'taking_off') ? 'ready_to_engage'
+          : (phase === 'align' || phase === 'descend' || phase === 'landing_native' || phase === 'landed') ? 'landing_review'
+          : phase;
+        const order = ['idle', 'ready_to_engage', 'searching', 'following', 'landing_review'];
+        const currentIdx = order.indexOf(mapped);
+        els.stepperNodes.forEach(function (node) {
+          const stepKey = node.getAttribute('data-step');
+          const idx = order.indexOf(stepKey);
+          node.classList.remove('is-done', 'is-active', 'is-warn');
+          if (phase === 'manual_takeover' || phase === 'aborted') {
+            if (stepKey === 'idle') node.classList.add('is-warn');
+          } else if (phase === 'landed') {
+            node.classList.add('is-done');
+          } else if (currentIdx !== -1) {
+            if (idx < currentIdx) node.classList.add('is-done');
+            else if (idx === currentIdx) node.classList.add(mapped === 'landing_review' ? 'is-warn' : 'is-active');
+          }
+        });
+      }
+
+      function classifyPhaseBadge(phase) {
+        const p = String(phase || '').toLowerCase();
+        if (p === 'aborted' || p === 'manual_takeover') return 'badge badge-bad';
+        if (p === 'landing_review' || p === 'align' || p === 'descend') return 'badge badge-warn';
+        if (p === 'following' || p === 'landed') return 'badge badge-ok';
+        if (p === 'searching' || p === 'ready_to_engage' || p === 'arming' || p === 'taking_off' || p === 'landing_native') return 'badge badge-sky';
+        return 'badge';
+      }
+
+      function renderGates(gates) {
+        els.gatesContainer.textContent = '';
+        if (!gates || typeof gates !== 'object' || Array.isArray(gates)) {
+          els.gatesSummary.textContent = '0 / 0 PASS';
+          els.gatesSummary.className = 'badge';
+          const empty = document.createElement('div');
+          empty.className = 'empty-box';
+          empty.textContent = 'No gate data reported.';
+          els.gatesContainer.appendChild(empty);
+          return;
+        }
+        const entries = Object.entries(gates);
+        let obsTotal = 0;
+        let obsPass = 0;
+        entries.forEach(function (pair) {
+          const key = pair[0];
+          const ok = Boolean(pair[1]);
+          const isLockFlag = (key === 'flight_authorized' || key === 'moving_deck_descent') && !ok;
+          if (!isLockFlag) { obsTotal += 1; if (ok) obsPass += 1; }
+          const row = document.createElement('div');
+          row.className = (ok || isLockFlag) ? 'gate-row' : 'gate-row is-fail';
+          const lbl = document.createElement('span');
+          lbl.className = 'gate-label';
+          lbl.textContent = formatGateName(key);
+          const bdg = document.createElement('span');
+          if (isLockFlag) { bdg.className = 'badge badge-warn'; bdg.textContent = 'LOCKED'; }
+          else { bdg.className = ok ? 'badge badge-ok' : 'badge badge-bad'; bdg.textContent = ok ? 'PASS' : 'FAIL'; }
+          row.appendChild(lbl);
+          row.appendChild(bdg);
+          els.gatesContainer.appendChild(row);
+        });
+        els.gatesSummary.textContent = obsPass + ' / ' + (obsTotal || entries.length) + ' PASS';
+        els.gatesSummary.className = (obsTotal > 0 && obsPass === obsTotal) ? 'badge badge-ok' : 'badge badge-bad';
+      }
+
+      function renderLogList(listEl, countEl, items, emptyText, isFc) {
+        listEl.textContent = '';
+        if (!Array.isArray(items) || items.length === 0) {
+          countEl.textContent = '0';
+          const li = document.createElement('li');
+          li.className = 'empty-box';
+          li.textContent = emptyText;
+          listEl.appendChild(li);
+          return;
+        }
+        countEl.textContent = String(items.length);
+        items.slice().reverse().forEach(function (ev) {
+          const li = document.createElement('li');
+          li.className = 'event-row';
+          const t = document.createElement('span');
+          t.className = 'event-time';
+          const rawT = ev && ev.time ? String(ev.time) : '--:--:--';
+          t.textContent = rawT.includes('T') ? rawT.split('T')[1].replace('Z', '') : rawT;
+          const m = document.createElement('span');
+          m.className = 'event-msg';
+          m.textContent = isFc ? ('[' + ev.severity + '] ' + (ev.text || '')) : (ev && ev.message ? String(ev.message) : '');
+          li.appendChild(t);
+          li.appendChild(m);
+          listEl.appendChild(li);
+        });
+      }
+
+      function renderStatus(data) {
+        const src = String(data.source || 'unknown').toUpperCase();
+        els.hdrSource.textContent = src === 'LIVE' ? 'LIVE HARDWARE' : src;
+        els.hdrSource.className = src === 'LIVE' ? 'badge badge-sky' : 'badge badge-warn';
+
+        const ctrlMode = String(data.control_mode || 'observe');
+        const owner = String(data.control_owner || 'pilot_fc');
+        const latched = Boolean(data.authority_latched_out);
+
+        els.ctrlModeBadge.textContent = ctrlMode === 'flight' ? 'FLIGHT CONTROL ENABLED' : 'OBSERVE ONLY';
+        els.ctrlModeBadge.className = ctrlMode === 'flight' ? 'badge badge-sky' : 'badge badge-warn';
+
+        els.ribbon.className = 'authority-ribbon';
+        if (latched || owner === 'latched_manual') {
+          els.ribbon.classList.add('owner-latched');
+          els.hdrOwner.textContent = 'OWNER: LATCHED MANUAL';
+          els.hdrOwner.className = 'badge badge-bad';
+          els.authTitle.textContent = 'OFFBOARD MANUAL LATCH ACTIVE — ZERO AUTONOMOUS SETPOINTS';
+          els.authDesc.textContent = 'Pilot or FC override latched out companion control. Disarm on ground and click Reset Latch to clear.';
+        } else if (owner === 'companion_onboard') {
+          els.ribbon.classList.add('owner-onboard');
+          els.hdrOwner.textContent = 'OWNER: ONBOARD AUTO';
+          els.hdrOwner.className = 'badge badge-ok';
+          els.authTitle.textContent = 'AUTONOMOUS ONBOARD TAKEOVER ACTIVE';
+          els.authDesc.textContent = 'Streaming bounded velocity setpoints. RC mode switch immediately triggers manual takeover latch.';
+        } else if (owner === 'companion_priming') {
+          els.ribbon.classList.add('owner-priming');
+          els.hdrOwner.textContent = 'OWNER: PRIMING';
+          els.hdrOwner.className = 'badge badge-sky';
+          els.authTitle.textContent = 'HANDOVER PRIMING — REQUESTING FC ONBOARD MODE';
+          els.authDesc.textContent = 'Streaming neutral hover setpoints and awaiting FC mode confirmation.';
+        } else {
+          els.hdrOwner.textContent = 'OWNER: PILOT / FC';
+          els.hdrOwner.className = 'badge';
+          els.authTitle.textContent = ctrlMode === 'flight'
+            ? 'STANDBY — PILOT / FC OWNS AIRCRAFT'
+            : 'OBSERVATION ONLY — NO FLIGHT COMMANDS EMITTED';
+          els.authDesc.textContent = ctrlMode === 'flight'
+            ? 'All real hardware preflight gates must pass before Prepare or Onboard Takeover will engage.'
+            : 'Monitoring FC telemetry and camera only.';
+        }
+
+        els.epTelem.textContent = data.telemetry_endpoint || '--';
+        els.epCam.textContent = data.camera_source || '--';
+        els.epFcState.textContent = data.fc_system_status || 'OFFLINE';
+        const gmb = data.gimbal || {};
+        els.epGimbal.textContent = (gmb.connected ? 'LIVE ' : 'DEFAULT ') + (gmb.pitch_deg != null ? (gmb.pitch_deg + '°') : '--') + ' (' + Number(gmb.zoom || 1).toFixed(1) + 'x)';
+        const detName = data.detector_backend === 'pupil-apriltags' ? 'AprilTag3' : 'OpenCV';
+        const tagInfo = data.active_tag_id != null ? (' #' + data.active_tag_id) : '';
+        els.epDetector.textContent = (data.yolo_active ? 'YOLOv8+' + detName : detName) + tagInfo + (data.pose_calibrated ? ' [CAL]' : ' [UNCAL]');
+
+        // Attitude SVG
+        if (data.attitude) {
+          const r = Number(data.attitude.roll || 0);
+          const p = Number(data.attitude.pitch || 0);
+          const y = Number(data.attitude.yaw || 0);
+          const pitchPx = Math.max(-28, Math.min(28, p * 0.9));
+          els.attGroup.setAttribute('transform', 'rotate(' + (-r).toFixed(1) + ' 50 50) translate(0 ' + pitchPx.toFixed(1) + ')');
+          els.valAtt.textContent = 'R:' + r.toFixed(0) + '° P:' + p.toFixed(0) + '° Y:' + y.toFixed(0) + '°';
+        } else {
+          els.attGroup.setAttribute('transform', 'rotate(0 50 50) translate(0 0)');
+          els.valAtt.textContent = 'R:-- P:-- Y:--';
+        }
+
+        const connected = Boolean(data.connected);
+        setTone(els.fcLink, connected ? 'CONNECTED' : 'OFFLINE', connected ? 'ok' : 'bad');
+        const hbAge = data.fc_hb_age_ms != null ? data.fc_hb_age_ms + 'ms' : '--';
+        els.fcHb.textContent = 'Rx: ' + (data.fc_hb_count || 0) + ' | Age: ' + hbAge;
+
+        const compCount = data.companion_hb_count || 0;
+        setTone(els.compHb, compCount + ' pkts', compCount > 0 ? 'sky' : 'dim');
+
+        const cfgStack = String(data.stack || 'unknown').toUpperCase();
+        const obsStack = data.observed_stack ? String(data.observed_stack).toUpperCase() : 'NONE';
+        const stackMismatch = connected && data.observed_stack && cfgStack !== obsStack;
+        setTone(els.stack, stackMismatch ? (cfgStack + ' != ' + obsStack) : cfgStack, stackMismatch ? 'bad' : (connected ? 'ok' : 'dim'));
+        els.stackObs.textContent = 'Observed: ' + obsStack;
+
+        if (data.armed === true) setTone(els.armed, 'ARMED', 'warn');
+        else if (data.armed === false) setTone(els.armed, 'DISARMED', 'ok');
+        else setTone(els.armed, 'UNKNOWN', 'bad');
+        els.mode.textContent = 'Mode: ' + (data.mode || 'unknown');
+
+        const navMode = String(data.nav_mode || 'gnss').toUpperCase();
+        const gpsFix = data.gps_fix || 'NO_DATA';
+        const navOk = Boolean(data.gates && data.gates.ekf_gnss);
+        setTone(els.gps, navMode === 'GNSS' ? gpsFix : navMode, navOk ? 'ok' : 'warn');
+        const navDetail = navMode === 'VIO_EXTERNAL'
+          ? ('VIO:' + (data.ext_nav_ok ? (data.ext_nav_age_ms + 'ms') : 'OFFLINE') + ' Var:' + (data.ekf_variance != null ? data.ekf_variance : '--'))
+          : ('Sats:' + (data.gps_satellites != null ? data.gps_satellites : '--') + ' HDOP:' + (data.gps_hdop != null ? data.gps_hdop : '--'));
+        els.gpsSub.textContent = navDetail;
+
+        if (data.battery_pct != null) setTone(els.batt, data.battery_pct + '%', data.battery_pct < 25 ? 'bad' : 'ok');
+        else setTone(els.batt, '--%', 'dim');
+        els.battV.textContent = data.battery_v != null ? (data.battery_v.toFixed(2) + ' V') : '-- V';
+
+        setTone(els.alt, data.altitude_m != null ? (data.altitude_m.toFixed(2) + ' m') : '-- m', 'sky');
+        const rfTxt = data.rangefinder_m != null ? (data.rangefinder_m.toFixed(2) + 'm') : '--';
+        const gfTxt = data.geofence_dist_m != null ? (data.geofence_dist_m.toFixed(1) + 'm') : '--';
+        const obsTxt = data.obstacle_min_m != null ? (' | Obs:' + data.obstacle_min_m.toFixed(1) + 'm') : '';
+        const piH = data.pi_health || {};
+        const piTxt = piH.cpu_temp_c != null ? (' | Pi:' + Number(piH.cpu_temp_c).toFixed(0) + '°C' + (piH.undervoltage_or_throttled ? '!' : '')) : '';
+        els.spd.textContent = 'RF:' + rfTxt + ' | GF:' + gfTxt + obsTxt + piTxt;
+
+        const camOk = Boolean(data.camera_ok);
+        if (data.camera_frozen) {
+          els.camFpsBadge.textContent = 'CAM: FROZEN';
+          els.camFpsBadge.className = 'badge badge-bad';
+        } else if (camOk) {
+          els.camFpsBadge.textContent = 'CAM: ' + Number(data.camera_fps || 0).toFixed(1) + ' FPS';
+          els.camFpsBadge.className = 'badge badge-ok';
+        } else {
+          els.camFpsBadge.textContent = 'CAM: OFFLINE';
+          els.camFpsBadge.className = 'badge badge-bad';
+        }
+
+        if (!camOk && data.camera_error && !previewController) {
+          els.previewPlaceholder.textContent = data.camera_error;
+        }
+
+        if (Array.isArray(data.target_offset) && data.target_offset.length === 2) {
+          els.hudDot.style.display = 'block';
+          els.hudDot.style.left = ((data.target_offset[0] * 0.5 + 0.5) * 100) + '%';
+          els.hudDot.style.top = ((data.target_offset[1] * 0.5 + 0.5) * 100) + '%';
+        } else {
+          els.hudDot.style.display = 'none';
+        }
+
+        const sp = data.setpoint || { vx: 0, vy: 0, vz: 0, active: false };
+        setTone(els.spState, sp.active ? 'STREAMING' : 'HALTED', sp.active ? 'ok' : 'dim');
+        const poseFrd = data.qr_body_frd || data.tag_body_frd;
+        const poseTxt = Array.isArray(poseFrd) ? ('3D:' + poseFrd[0] + ',' + poseFrd[1] + ',' + poseFrd[2]) : ('V:' + Number(sp.vx || 0).toFixed(2) + ',' + Number(sp.vy || 0).toFixed(2));
+        els.spVec.textContent = poseTxt;
+
+        const phase = String(data.phase || 'unknown');
+        els.phasePill.textContent = phase.toUpperCase();
+        els.phasePill.className = classifyPhaseBadge(phase);
+        updateStepper(phase);
+        els.reason.textContent = (data.reason || 'No reason reported.') + (data.last_ack ? ('  [' + data.last_ack + ']') : '');
+
+        els.latchBadge.textContent = latched ? 'LATCH: LOCKED' : 'LATCH: CLEAR';
+        els.latchBadge.className = latched ? 'badge badge-bad' : 'badge badge-ok';
+        els.subEngage.textContent = cfgStack === 'ARDUPILOT' ? 'Request GUIDED (from Hover)' : 'Request OFFBOARD (from Hover)';
+        els.subAutoLaunch.textContent = data.allow_auto_takeoff ? 'ARM + Takeoff Enabled' : 'Locked in config';
+
+        els.btnAutoLaunch.disabled = (ctrlMode !== 'flight') || !data.allow_auto_takeoff || latched;
+        els.btnEngage.disabled = (ctrlMode !== 'flight') || latched;
+        els.btnResetLatch.disabled = !latched || data.armed === true;
+
+        renderGates(data.gates);
+        renderLogList(els.eventsList, els.eventsCount, data.events, 'No transitions recorded yet.', false);
+        renderLogList(els.fcList, els.fcCount, data.fc_messages, 'No FC STATUSTEXT messages received yet.', true);
+      }
+
+      function refreshAgeText() {
+        if (!lastSuccessMs) return;
+        els.lastUpdated.textContent = 'Updated ' + ((Date.now() - lastSuccessMs) / 1000).toFixed(1) + 's ago';
+      }
+
+      async function fetchStatus() {
+        if (pollInFlight) return;
+        pollInFlight = true;
+        const t = timeoutSignal(2500);
+        try {
+          const resp = await fetch('/api/status', { method: 'GET', signal: t.signal, cache: 'no-store', headers: { 'Accept': 'application/json' } });
+          t.clear();
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          const data = await resp.json();
+          renderStatus(data);
+          lastSuccessMs = Date.now();
+          els.hdrPoll.className = 'badge badge-ok';
+          els.hdrPollText.textContent = 'API LIVE';
+          refreshAgeText();
+        } catch (err) {
+          t.clear();
+          els.hdrPoll.className = 'badge badge-bad';
+          els.hdrPollText.textContent = 'LINK LOST';
+          renderStatus({ reason: 'Companion API unreachable (' + (err && err.message ? err.message : 'network error') + ').' });
+        } finally {
+          pollInFlight = false;
+        }
+      }
+
+      function showActionFeedback(ok, msg) {
+        els.feedback.textContent = msg;
+        els.feedback.className = 'feedback-box visible ' + (ok ? 'ok' : 'err');
+      }
+
+      async function sendMissionAction(action) {
+        const token = els.tokenInput.value.trim();
+        if (!token) { showActionFeedback(false, 'Enter operator pass before sending "' + action + '".'); els.tokenInput.focus(); return; }
+        const t = timeoutSignal(3500);
+        [els.btnPrepare, els.btnAutoLaunch, els.btnEngage, els.btnManual, els.btnAbort, els.btnResetLatch].forEach(function (b) { b.disabled = true; });
+        try {
+          const resp = await fetch('/api/mission', {
+            method: 'POST',
+            signal: t.signal,
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Daloft-Token': token },
+            body: JSON.stringify({ action: action })
+          });
+          t.clear();
+          let payload = null;
+          try { payload = await resp.json(); } catch (_) {}
+          if (payload && typeof payload === 'object') {
+            const ok = Boolean(payload.ok) && resp.ok;
+            showActionFeedback(ok, (ok ? 'OK: ' : 'REJECTED: ') + (payload.reason || ('HTTP ' + resp.status)));
+          } else {
+            showActionFeedback(false, 'Command outcome unknown (HTTP ' + resp.status + ').');
+          }
+        } catch (err) {
+          t.clear();
+          showActionFeedback(false, 'Command outcome unknown: ' + (err && err.message ? err.message : 'network error'));
+        } finally {
+          els.btnPrepare.disabled = false;
+          els.btnManual.disabled = false;
+          els.btnAbort.disabled = false;
+          fetchStatus();
+        }
+      }
+
+      els.btnPrepare.addEventListener('click', function () { sendMissionAction('prepare'); });
+      els.btnAutoLaunch.addEventListener('click', function () { sendMissionAction('auto_launch'); });
+      els.btnEngage.addEventListener('click', function () { sendMissionAction('engage'); });
+      els.btnManual.addEventListener('click', function () { sendMissionAction('manual_takeover'); });
+      els.btnAbort.addEventListener('click', function () { sendMissionAction('abort'); });
+      els.btnResetLatch.addEventListener('click', function () { sendMissionAction('reset_latch'); });
+
+      document.addEventListener('visibilitychange', function () { if (!document.hidden) fetchStatus(); });
+      fetchStatus();
+      setInterval(fetchStatus, POLL_INTERVAL_MS);
+      setInterval(refreshAgeText, 500);
+    })();
+  </script>
+</body>
+</html>
