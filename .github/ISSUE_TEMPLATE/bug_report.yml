@@ -1,0 +1,40 @@
+name: Engineering Bug / Flight-Test Report
+description: Report a software defect, telemetry/vision issue, or SITL discrepancy
+title: "[Bug]: "
+labels: [ bug, triage ]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Subsystem
+      options:
+        - Companion Mission / Safety Latch (companion/mission.py)
+        - MAVLink Bridge (companion/inputs.py)
+        - Vision / Gimbal / Calibration
+        - GPS-Denied Bridges (VIO / Optical Flow)
+        - GCS Dashboard (dashboard.html)
+        - Documentation
+    validations:
+      required: true
+  - type: dropdown
+    id: autopilot
+    attributes:
+      label: Autopilot & Environment
+      options:
+        - PX4 SITL
+        - PX4 Hardware
+        - ArduPilot SITL
+        - ArduPilot Hardware
+        - Demo / Bench Only
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly along with blackbox replay summary if available.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce / Replay output
+      description: Paste command, config flags (remove any private hosts/tokens), or `python3 companion/replay_log.py` summary.

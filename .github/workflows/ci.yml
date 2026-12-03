@@ -1,0 +1,56 @@
+name: Daloft Verification CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Python, Companion & Dashboard Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Python bytecode compile check
+        run: python3 -m py_compile companion/*.py companion/bridges/*.py
+
+      - name: Run companion unit & safety-latch tests
+        working-directory: companion
+        run: python3 -B -m unittest test_companion.MissionTests test_companion.GeometryTests test_companion.HttpTests test_companion.TakeoverTests -v
+
+      - name: Verify dashboard inline JavaScript syntax
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          html = Path("companion/dashboard.html").read_text(encoding="utf-8")
+          m = re.search(r"<script>([\s\S]*)</script>", html)
+          assert m, "Missing script tag in dashboard.html"
+          Path("/tmp/dashboard.js").write_text(m.group(1), encoding="utf-8")
+          PY
+          node --check /tmp/dashboard.js
+
+      - name: Verify CLI tools & PDF asset integrity
+        run: |
+          python3 companion/replay_log.py --help >/dev/null
+          python3 companion/calibrate_camera.py --help >/dev/null
+          python3 companion/bridges/openvins_ros_bridge.py --help >/dev/null
+          python3 companion/bridges/optical_flow_bridge.py --self-test
+          test -s docs/DALOFT_SYSTEM_PLAIN_GUIDE.pdf
