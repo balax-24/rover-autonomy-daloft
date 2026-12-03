@@ -18,6 +18,7 @@ Daloft is a dual-autopilot (`PX4` and `ArduPilot Copter`) companion architecture
 | Document | Audience & Purpose |
 |---|---|
 | [DALOFT_SYSTEM_PLAIN_GUIDE.pdf](DALOFT_SYSTEM_PLAIN_GUIDE.pdf) | **Plain-English visual PDF guide for non-technical readers** — explains hardware roles, flight story, safety rules, and current readiness without code jargon. |
+| [DALOFT_Illustrated_Mission_Brief.pdf](DALOFT_Illustrated_Mission_Brief.pdf) & [DALOFT_Presenter_Notes.md](DALOFT_Presenter_Notes.md) | Visual executive briefing PDF and 5-minute walkthrough presenter notes. |
 | [SITL_GUIDE.md](SITL_GUIDE.md) | **PX4/ArduPilot SITL, `calibrate_camera.py`, `bridges/` (OpenVINS & Optical Flow), and `replay_log.py` tuning workflow.** |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | End-to-end architecture, state machine, preflight gates, and PX4 vs. ArduPilot contract. |
 | [WORKING_GUIDE.md](WORKING_GUIDE.md) | Step-by-step setup, config flags, SITL/real-drone workflow, and troubleshooting. |
