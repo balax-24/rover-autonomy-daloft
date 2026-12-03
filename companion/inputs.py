@@ -1,0 +1,507 @@
+"""MAVLink 2 telemetry/control bridge and SIYI A8 Mini / OpenCV / YOLO vision ingestion."""
+import hashlib
+import logging
+import math
+import os
+from threading import Lock, Thread
+from time import monotonic
+
+from navigation import send_mavlink_odometry
+from pose_estimator import MarkerPoseEstimator
+from siyi_gimbal import SiyiGimbalClient
+
+LOG = logging.getLogger(__name__)
+AUTOPILOTS = {3: "ardupilot", 12: "px4"}
+
+MAV_COMP_ID_ONBOARD_COMPUTER = 191
+MAV_TYPE_ONBOARD_CONTROLLER = 18
+MAV_AUTOPILOT_INVALID = 8
+MAV_STATE_ACTIVE = 4
+MAV_MODE_FLAG_CUSTOM_MODE_ENABLED = 1
+MAV_FRAME_BODY_NED = 8
+VELOCITY_YAW_RATE_MASK = 0x05C7
+
+# PX4 (main_mode, sub_mode)
+PX4_MODES = {
+    "POSCTL": (3, 0),
+    "OFFBOARD": (6, 0),
+    "AUTO.TAKEOFF": (4, 2),
+    "AUTO.LAND": (4, 6),
+}
+# ArduPilot Copter custom_mode
+ARDUPILOT_MODES = {
+    "GUIDED": 4,
+    "LOITER": 5,
+    "LAND": 9,
+}
+
+MAV_RESULT_NAMES = {
+    0: "ACCEPTED", 1: "TEMPORARILY_REJECTED", 2: "DENIED",
+    3: "UNSUPPORTED", 4: "FAILED", 5: "IN_PROGRESS", 6: "CANCELLED",
+}
+
+CRITICAL_SENSOR_MASK = 0x01 | 0x02 | 0x04 | 0x10
+RC_RECEIVER_SENSOR_BIT = 1 << 16
+
+
+def decode_heartbeat(message, system_id, mode_decoder):
+    if message.get_type() != "HEARTBEAT":
+        return None
+    if message.get_srcSystem() != system_id or message.get_srcComponent() != 1:
+        return None
+    stack = AUTOPILOTS.get(message.autopilot)
+    if stack is None:
+        return None
+    return stack, bool(message.base_mode & 128), mode_decoder(message)
+
+
+def _send_companion_heartbeat(mav):
+    mav.heartbeat_send(
+        MAV_TYPE_ONBOARD_CONTROLLER,
+        MAV_AUTOPILOT_INVALID,
+        0, 0,
+        MAV_STATE_ACTIVE,
+    )
+
+
+def _request_telemetry_streams(mav, target_system, stack):
+    intervals = (
+        (1, 500_000),    # SYS_STATUS @ 2 Hz
+        (24, 500_000),   # GPS_RAW_INT @ 2 Hz
+        (30, 100_000),   # ATTITUDE @ 10 Hz
+        (32, 100_000),   # LOCAL_POSITION_NED @ 10 Hz
+        (65, 200_000),   # RC_CHANNELS @ 5 Hz
+        (132, 200_000),  # DISTANCE_SENSOR @ 5 Hz
+        (245, 500_000),  # EXTENDED_SYS_STATE @ 2 Hz
+    )
+    for msg_id, interval_us in intervals:
+        mav.command_long_send(
+            target_system, 1, 511, 0,
+            float(msg_id), float(interval_us), 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+    if stack == "ardupilot":
+        mav.request_data_stream_send(target_system, 1, 0, 4, 1)
+
+
+def _send_mode_request(mav, stack, target_system, target_mode):
+    if stack == "px4":
+        pair = PX4_MODES.get(target_mode)
+        if pair is None:
+            return False
+        main_mode, sub_mode = pair
+        mav.command_long_send(
+            target_system, 1, 176, 0,
+            MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, float(main_mode), float(sub_mode),
+            0.0, 0.0, 0.0, 0.0,
+        )
+        return True
+    if stack == "ardupilot":
+        custom_mode = ARDUPILOT_MODES.get(target_mode)
+        if custom_mode is None:
+            return False
+        mav.command_long_send(
+            target_system, 1, 176, 0,
+            MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, float(custom_mode), 0.0,
+            0.0, 0.0, 0.0, 0.0,
+        )
+        return True
+    return False
+
+
+def _send_fc_command(mav, stack, target_system, kind, value):
+    if kind == "arm" and value is True:
+        mav.command_long_send(
+            target_system, 1, 400, 0,  # MAV_CMD_COMPONENT_ARM_DISARM
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
+        return True
+    if kind == "takeoff":
+        alt_m = float(value)
+        if stack == "ardupilot":
+            _send_mode_request(mav, stack, target_system, "GUIDED")
+            mav.command_long_send(
+                target_system, 1, 22, 0,  # MAV_CMD_NAV_TAKEOFF
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, alt_m,
+            )
+        else:
+            mav.command_long_send(
+                target_system, 1, 22, 0,  # MAV_CMD_NAV_TAKEOFF
+                0.0, 0.0, 0.0, float("nan"), float("nan"), float("nan"), alt_m,
+            )
+            _send_mode_request(mav, stack, target_system, "AUTO.TAKEOFF")
+        return True
+    return False
+
+
+def _send_velocity_setpoint(mav, target_system, vx, vy, vz, yaw_rate):
+    mav.set_position_target_local_ned_send(
+        0, target_system, 1, MAV_FRAME_BODY_NED, VELOCITY_YAW_RATE_MASK,
+        0.0, 0.0, 0.0, float(vx), float(vy), float(vz), 0.0, 0.0, 0.0, 0.0, float(yaw_rate),
+    )
+
+
+def _send_landing_target(mav, lt: dict):
+    """Send MAVLink LANDING_TARGET (#149) in MAV_FRAME_BODY_FRD (12) for precision landing."""
+    mav.landing_target_send(
+        0,                      # time_usec
+        0,                      # target_num
+        12,                     # MAV_FRAME_BODY_FRD
+        float(lt["angle_x"]),
+        float(lt["angle_y"]),
+        float(lt["distance"]),
+        0.0, 0.0,               # size_x, size_y
+        float(lt["x"]),
+        float(lt["y"]),
+        float(lt["z"]),
+        [1.0, 0.0, 0.0, 0.0],
+        2,                      # LANDING_TARGET_TYPE_VISION_FIDUCIAL
+        1,                      # position_valid
+    )
+
+
+def telemetry_loop(mission, settings, stop, ext_nav_bridge=None):
+    from pymavlink import mavutil
+
+    comp_id = int(settings.get("companion_component_id", MAV_COMP_ID_ONBOARD_COMPUTER))
+    while not stop.is_set():
+        link = None
+        try:
+            link = mavutil.mavlink_connection(
+                settings["telemetry"],
+                baud=settings["baud"],
+                autoreconnect=False,
+                source_system=settings["system_id"],
+                source_component=comp_id,
+            )
+            flight_mode_active = getattr(mission, "control_mode", "observe") == "flight"
+            next_hb = 0.0
+            next_sp = 0.0
+            next_odom = 0.0
+            streams_requested = False
+
+            while not stop.is_set():
+                if not flight_mode_active:
+                    msg = link.recv_match(type="HEARTBEAT", blocking=True, timeout=0.5)
+                    if msg is None:
+                        continue
+                    observation = decode_heartbeat(msg, settings["system_id"], mavutil.mode_string_v10)
+                    if observation is not None:
+                        mission.telemetry(*observation, system_status=int(getattr(msg, "system_status", 4)))
+                    continue
+
+                now = monotonic()
+                if now >= next_hb:
+                    _send_companion_heartbeat(link.mav)
+                    mission.mark_companion_heartbeat()
+                    next_hb = now + 1.0
+
+                if ext_nav_bridge is not None and now >= next_odom:
+                    res = ext_nav_bridge.fresh_sample()
+                    if res is not None:
+                        sample, _ = res
+                        send_mavlink_odometry(link.mav, sample)
+                    next_odom = now + 0.05  # 20 Hz ODOMETRY (#331)
+
+                fc_cmd = mission.consume_pending_fc_command()
+                if fc_cmd is not None:
+                    _send_fc_command(link.mav, mission.stack, settings["system_id"], *fc_cmd)
+
+                req = mission.consume_pending_mode_request()
+                if req is not None:
+                    _, target_mode = req
+                    _send_mode_request(link.mav, mission.stack, settings["system_id"], target_mode)
+
+                if now >= next_sp:
+                    sp = mission.fresh_setpoint()
+                    if sp is not None:
+                        _send_velocity_setpoint(link.mav, settings["system_id"], *sp)
+                    lt = mission.fresh_landing_target()
+                    if lt is not None:
+                        _send_landing_target(link.mav, lt)
+                        mission.mark_landing_target_sent()
+                    next_sp = now + 0.1
+
+                msg = link.recv_match(blocking=True, timeout=0.05)
+                while msg is not None and not stop.is_set():
+                    mtype = msg.get_type()
+                    src_sys = msg.get_srcSystem()
+                    if mtype == "HEARTBEAT":
+                        observation = decode_heartbeat(msg, settings["system_id"], mavutil.mode_string_v10)
+                        if observation is not None:
+                            mission.telemetry(*observation, system_status=int(getattr(msg, "system_status", 4)))
+                            if not streams_requested:
+                                _request_telemetry_streams(link.mav, settings["system_id"], observation[0])
+                                streams_requested = True
+                    elif src_sys == settings["system_id"]:
+                        if mtype == "SYS_STATUS":
+                            enabled = int(getattr(msg, "onboard_control_sensors_enabled", 0))
+                            health = int(getattr(msg, "onboard_control_sensors_health", 0))
+                            req_mask = enabled & CRITICAL_SENSOR_MASK
+                            sensors_ok = (health & req_mask) == req_mask if req_mask else True
+                            rc_ok = bool((enabled & RC_RECEIVER_SENSOR_BIT) and (health & RC_RECEIVER_SENSOR_BIT))
+                            mission.update_sys_status(
+                                battery_mv=getattr(msg, "voltage_battery", None),
+                                battery_pct=getattr(msg, "battery_remaining", None),
+                                sensors_healthy=sensors_ok,
+                                rc_healthy=rc_ok,
+                            )
+                        elif mtype == "GPS_RAW_INT":
+                            mission.update_gps(
+                                fix_type=getattr(msg, "fix_type", 0),
+                                satellites=getattr(msg, "satellites_visible", 0),
+                                eph=getattr(msg, "eph", None),
+                            )
+                        elif mtype == "LOCAL_POSITION_NED":
+                            mission.update_position(
+                                alt_m=-float(msg.z),
+                                vx=float(msg.vx),
+                                vy=float(msg.vy),
+                                vz=float(msg.vz),
+                                x_n=float(msg.x),
+                                y_e=float(msg.y),
+                            )
+                        elif mtype == "DISTANCE_SENSOR":
+                            curr_cm = int(getattr(msg, "current_distance", 0))
+                            min_cm = int(getattr(msg, "min_distance", 0))
+                            max_cm = int(getattr(msg, "max_distance", 10000))
+                            if min_cm <= curr_cm <= max_cm and curr_cm > 0:
+                                mission.update_rangefinder(curr_cm / 100.0)
+                        elif mtype == "OBSTACLE_DISTANCE":
+                            min_cm = int(getattr(msg, "min_distance", 20))
+                            max_cm = int(getattr(msg, "max_distance", 12000))
+                            dists = getattr(msg, "distances", ()) or ()
+                            valid = [int(d) for d in dists if min_cm <= int(d) <= max_cm and int(d) < 65535]
+                            if valid:
+                                mission.update_obstacle_distance(min(valid) / 100.0)
+                        elif mtype == "ATTITUDE":
+                            mission.update_attitude(
+                                roll_deg=math.degrees(float(msg.roll)),
+                                pitch_deg=math.degrees(float(msg.pitch)),
+                                yaw_deg=math.degrees(float(msg.yaw)),
+                            )
+                        elif mtype == "RC_CHANNELS":
+                            mission.update_rc(
+                                rssi=getattr(msg, "rssi", 255),
+                                chancount=getattr(msg, "chancount", 0),
+                            )
+                        elif mtype == "EXTENDED_SYS_STATE":
+                            mission.update_landed_state(int(getattr(msg, "landed_state", 0)))
+                        elif mtype == "EKF_STATUS_REPORT":
+                            flags = int(getattr(msg, "flags", 0))
+                            pos_var = max(
+                                float(getattr(msg, "pos_horiz_variance", 0.0)),
+                                float(getattr(msg, "velocity_variance", 0.0)),
+                            )
+                            # ArduPilot EKF flags: bit 1 (horiz vel) & bit 2/3 (horiz pos rel/abs)
+                            horiz_ok = bool(flags & 0x02) and bool(flags & (0x04 | 0x08))
+                            mission.update_ekf_status(horiz_ok, pos_var)
+                        elif mtype == "ESTIMATOR_STATUS":
+                            flags = int(getattr(msg, "flags", 0))
+                            acc = float(getattr(msg, "pos_horiz_accuracy", 0.0))
+                            # PX4 estimator flags: bit 1 (vel_horiz) & bit 2/3 (pos_horiz_rel/abs)
+                            horiz_ok = bool(flags & 0x02) and bool(flags & (0x04 | 0x08))
+                            mission.update_ekf_status(horiz_ok, acc)
+                        elif mtype == "OPTICAL_FLOW":
+                            mission.update_optical_flow(int(getattr(msg, "quality", 0)))
+                        elif mtype == "STATUSTEXT":
+                            raw_txt = getattr(msg, "text", "")
+                            if isinstance(raw_txt, bytes):
+                                raw_txt = raw_txt.decode("utf-8", errors="replace")
+                            mission.record_statustext(int(getattr(msg, "severity", 6)), raw_txt)
+                        elif mtype == "COMMAND_ACK":
+                            res_code = int(getattr(msg, "result", 4))
+                            mission.record_command_ack(
+                                int(getattr(msg, "command", 0)),
+                                MAV_RESULT_NAMES.get(res_code, f"CODE_{res_code}"),
+                            )
+                    msg = link.recv_match(blocking=False)
+
+        except (OSError, ValueError, TypeError) as err:
+            LOG.warning("Telemetry unavailable (%s); retrying", type(err).__name__)
+        finally:
+            if link is not None:
+                link.close()
+        stop.wait(2.0)
+
+
+def detect_markers(image, detector, qr_decoder, tag_id, qr_payload):
+    corners, ids, _ = detector.detectMarkers(image)
+    if ids is None or tag_id not in ids.flatten().tolist():
+        return False, False
+    payload, _, _ = qr_decoder.detectAndDecode(image)
+    return True, payload == qr_payload
+
+
+class LatestFrameGrabber:
+    """Continuously drains OpenCV VideoCapture so inference always reads the newest frame (zero queue lag)."""
+
+    def __init__(self, capture, stop_event):
+        self.capture = capture
+        self.stop_event = stop_event
+        self.lock = Lock()
+        self.frame = None
+        self.seq = 0
+        self.ok = True
+        self._thread = Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        while not self.stop_event.is_set() and self.capture.isOpened():
+            ok, frame = self.capture.read()
+            if not ok or frame is None:
+                with self.lock:
+                    self.ok = False
+                break
+            with self.lock:
+                self.frame = frame
+                self.seq += 1
+
+    def read_latest(self, last_seq: int):
+        with self.lock:
+            return self.ok, self.frame, self.seq if self.seq != last_seq else last_seq
+
+
+def _make_outdoor_aruco_detector(cv2_mod, dictionary):
+    det_params = cv2_mod.aruco.DetectorParameters()
+    det_params.cornerRefinementMethod = cv2_mod.aruco.CORNER_REFINE_SUBPIX
+    det_params.adaptiveThreshWinSizeMin = 3
+    det_params.adaptiveThreshWinSizeMax = 35
+    det_params.adaptiveThreshWinSizeStep = 8
+    return cv2_mod.aruco.ArucoDetector(dictionary, det_params)
+
+
+def camera_loop(mission, settings, stop):
+    import cv2
+
+    dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, settings["tag_family"]))
+    tag_detector = _make_outdoor_aruco_detector(cv2, dictionary)
+    qr_decoder = cv2.QRCodeDetector()
+    params = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 2000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 1000]
+    source_val = (os.environ.get("DALOFT_RTSP_URL") or settings.get("camera") or "").strip()
+    cam_timeout = float(settings.get("camera_timeout_s", 1.5))
+
+    gimbal = SiyiGimbalClient(
+        host=settings.get("siyi_host", "192.168.144.25"),
+        port=int(settings.get("siyi_port", 37260)),
+        default_pitch_deg=float(settings.get("default_gimbal_pitch_deg", -45.0)),
+    )
+    inner_id = settings.get("inner_tag_id")
+    inner_mm = settings.get("inner_tag_edge_mm")
+    pose_est = MarkerPoseEstimator(
+        tag_edge_m=float(settings.get("tag_edge_mm", 200)) / 1000.0,
+        qr_edge_m=float(settings.get("qr_edge_mm", 400)) / 1000.0,
+        inner_tag_id=int(inner_id) if inner_id is not None else None,
+        inner_tag_edge_m=float(inner_mm) / 1000.0 if inner_mm is not None else None,
+        hfov_deg=float(settings.get("hfov_deg", 81.0)),
+        calibration=settings.get("camera_calibration"),
+        yolo_model_path=settings.get("yolo_model_path") or None,
+    )
+
+    while not stop.is_set():
+        capture = None
+        try:
+            if not source_val:
+                mission.set_camera_error("No camera source configured (set config 'camera' or DALOFT_RTSP_URL)")
+                stop.wait(2.0)
+                continue
+            if source_val.isdigit():
+                capture = cv2.VideoCapture(int(source_val))
+            else:
+                capture = cv2.VideoCapture(source_val, cv2.CAP_FFMPEG, params)
+                capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+            if not capture.isOpened():
+                mission.set_camera_error(f"Camera stream offline: {source_val}")
+                stop.wait(1.5)
+                continue
+
+            grabber = LatestFrameGrabber(capture, stop)
+            last_seq = 0
+            next_preview = 0.0
+            next_gimbal = 0.0
+            last_digest = None
+            last_change_ts = monotonic()
+            last_frame_ts = monotonic()
+            fps_ema = 0.0
+            gimbal_pitch = float(settings.get("default_gimbal_pitch_deg", -45.0))
+
+            while not stop.is_set() and capture.isOpened():
+                ok, frame, seq = grabber.read_latest(last_seq)
+                if not ok:
+                    mission.set_camera_error(f"Camera read failed: {source_val}")
+                    break
+                if frame is None or seq == last_seq:
+                    stop.wait(0.01)
+                    continue
+                last_seq = seq
+
+                now = monotonic()
+                dt = max(1e-3, now - last_frame_ts)
+                last_frame_ts = now
+                inst_fps = min(120.0, 1.0 / dt)
+                fps_ema = inst_fps if fps_ema == 0.0 else (0.8 * fps_ema + 0.2 * inst_fps)
+
+                if now >= next_gimbal:
+                    req_pitch, req_zoom = mission.consume_gimbal_request()
+                    if req_pitch is not None:
+                        gimbal.request_pitch(req_pitch)
+                    if req_zoom is not None:
+                        gimbal.request_zoom(req_zoom)
+                    g_ok, g_pitch, _, _ = gimbal.poll_and_command(timeout_s=0.02)
+                    gimbal_pitch = g_pitch
+                    mission.update_gimbal(g_ok, g_pitch, zoom_level=gimbal.zoom_level)
+                    next_gimbal = now + 0.2
+
+                digest = hashlib.blake2b(frame[::16, ::16].tobytes(), digest_size=8).digest()
+                if digest != last_digest:
+                    last_digest = digest
+                    last_change_ts = now
+                is_frozen = (now - last_change_ts) > cam_timeout
+
+                est = pose_est.detect_and_estimate(
+                    frame, tag_detector, qr_decoder,
+                    settings["tag_id"], settings["qr_payload"],
+                    gimbal_pitch_deg=gimbal_pitch,
+                    zoom_level=gimbal.zoom_level,
+                )
+                mission.vision(
+                    est["tag_ok"],
+                    est["qr_ok"],
+                    target_offset=est["offset_norm"],
+                    frozen=is_frozen,
+                    fps=fps_ema,
+                    tag_body_frd=est["tag_body_frd"],
+                    qr_body_frd=est["qr_body_frd"],
+                    pose_calibrated=est["pose_calibrated"],
+                    yolo_used=est["yolo_used"],
+                    detector_backend=est["detector_backend"],
+                    active_tag_id=est["active_tag_id"],
+                    decision_margin=est["decision_margin"],
+                )
+
+                if not is_frozen and now >= next_preview:
+                    height, width = frame.shape[:2]
+                    scale = min(1.0, 640 / width)
+                    small = cv2.resize(frame, (round(width * scale), max(1, round(height * scale))))
+                    success, encoded = cv2.imencode(".jpg", small)
+                    if success:
+                        mission.store_preview(encoded.tobytes())
+                    next_preview = now + 0.5
+        except cv2.error as err:
+            mission.set_camera_error(f"OpenCV camera error: {type(err).__name__}")
+            LOG.warning("Camera processing unavailable; retrying")
+        finally:
+            if capture is not None:
+                capture.release()
+        stop.wait(1.0)
+
+
+def demo_loop(mission, stop):
+    ticks = 0
+    while not stop.is_set():
+        mission.telemetry(mission.stack, False, "DEMO")
+        phase = mission.snapshot()["phase"]
+        ticks = ticks + 1 if phase in {"searching", "following", "landing_review"} else 0
+        offset = (round(0.25 - 0.02 * ticks, 3), round(0.18 - 0.01 * ticks, 3)) if (3 <= ticks < 26) else None
+        mission.vision(tag=3 <= ticks < 26, qr=10 <= ticks < 26, target_offset=offset, fps=30.0)
+        stop.wait(0.5)
