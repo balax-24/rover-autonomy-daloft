@@ -1,0 +1,10 @@
+Copyright (c) 2026 Daloft Aerospace. All Rights Reserved.
+
+This repository contains proprietary autonomous UAV companion, simulation,
+and operator software developed for Daloft Aerospace. Unauthorized copying,
+redistribution, or deployment outside authorized Daloft Aerospace engineering
+and flight-test programs is prohibited unless explicitly licensed in writing.
+
+Flight Safety Notice: Autonomous flight control software is provided strictly
+for bench testing, SITL validation, and qualified flight-test campaigns under
+a licensed safety pilot. See SECURITY.md and REAL_FLIGHT_PLAN.md.

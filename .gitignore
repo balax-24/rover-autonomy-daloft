@@ -1,0 +1,35 @@
+# Virtual environments and Python caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Node / frontend build outputs & local simulation sandbox
+Simulation/
+node_modules/
+dist/
+.vite/
+
+# Local runtime state, secrets, logs, model weights, and build bundles
+*.sqlite
+*.sqlite*
+*.db
+config.local.json
+logs/
+runs/
+*.log
+*.pt
+*.onnx
+*.engine
+*.ulg
+*.bin
+*.bag
+*.zip
+.DS_Store
+Thumbs.db
+
+2026-12-03/
+training/work/
+training/dataset/
