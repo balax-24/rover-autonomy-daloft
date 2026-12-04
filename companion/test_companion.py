@@ -704,6 +704,19 @@ class TakeoverTests(unittest.TestCase):
         self.assertGreater(vx_f, 0.0)
         self.assertLess(vy_f, 0.0)
 
+        # 7. Capture-timestamp latency buffer & conditional anti-windup on TargetVelocityTracker / VelocityPIDController
+        kf = TargetVelocityTracker(q_std=1.5, r_std=0.05)
+        kf.update((0.0, 0.0, 5.0), now_s=1.0, capture_ts=0.95)
+        kf.update((0.2, 0.0, 5.0), now_s=1.2, capture_ts=1.15)
+        lagged = kf.update((0.35, 0.0, 5.0), now_s=1.4, capture_ts=1.30)
+        self.assertIsNotNone(lagged)
+        self.assertGreater(lagged["vel_frd"][0], 0.5)
+        aw_pid = VelocityPIDController(kp=2.0, ki=1.0, kd=0.0, max_speed=1.0, max_accel=20.0)
+        aw_pid.step(5.0, 0.0, now_s=0.0, engaged=True)  # saturated -> integrator stays 0
+        self.assertEqual(aw_pid._int_x, 0.0)
+        aw_pid.step(0.2, 0.0, now_s=0.1, engaged=False)  # disengaged -> integrator stays 0
+        self.assertEqual(aw_pid._int_x, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
