@@ -105,6 +105,7 @@ class Mission:
         self.gps_fix_type = self.gps_satellites = self.gps_hdop = self.gps_ts = None
         self.altitude_m = self.groundspeed_mps = self.vz_mps = self.position_ts = None
         self.pos_n_m = self.pos_e_m = 0.0
+        self.vel_n_mps = self.vel_e_mps = 0.0
         self.rangefinder_m = self.rangefinder_ts = None
         self.prev_rangefinder_m = None
         self.obstacle_min_m = self.obstacle_ts = None
@@ -223,6 +224,8 @@ class Mission:
             self.altitude_m = round(float(alt_m), 2)
             self.pos_n_m = float(x_n)
             self.pos_e_m = float(y_e)
+            self.vel_n_mps = float(vx)
+            self.vel_e_mps = float(vy)
             self.groundspeed_mps = round(math.hypot(float(vx), float(vy)), 2)
             self.vz_mps = round(float(vz), 2)
             self.position_ts = self.clock()
@@ -373,7 +376,7 @@ class Mission:
     def vision(
         self, tag, qr, target_offset=None, frozen=False, fps=0.0,
         tag_body_frd=None, qr_body_frd=None, pose_calibrated=False, yolo_used=False,
-        detector_backend=None, active_tag_id=None, decision_margin=None,
+        detector_backend=None, active_tag_id=None, decision_margin=None, capture_ts=None,
     ):
         with self.lock:
             self._advance()
@@ -388,7 +391,7 @@ class Mission:
             if not frozen:
                 self.camera = now
                 self.guidance_epoch += 1
-                tracked = self.tag_tracker.update(tag_body_frd if tag else None, now)
+                tracked = self.tag_tracker.update(tag_body_frd if tag else None, now, capture_ts=capture_ts)
                 if tag:
                     self.tag = now
                     self.target_offset = target_offset
@@ -402,7 +405,7 @@ class Mission:
                     self.decision_margin = None
                     self.tag_body_frd = tracked["pos_frd"] if tracked else None
                     self.rover_vel_frd = tracked["vel_frd"] if tracked else (0.0, 0.0, 0.0)
-                tracked_qr = self.qr_tracker.update(qr_body_frd if (qr and tag) else None, now)
+                tracked_qr = self.qr_tracker.update(qr_body_frd if (qr and tag) else None, now, capture_ts=capture_ts)
                 if qr and tag:
                     self.qr = now
                     self.qr_body_frd = tracked_qr["pos_frd"] if tracked_qr else qr_body_frd
@@ -759,14 +762,27 @@ class Mission:
         if body_frd is not None:
             if not use_feedforward:
                 ff_x, ff_y = 0.0, 0.0
-            elif ff_source == "qr":
-                ff_x, ff_y = self.qr_vel_frd[0], self.qr_vel_frd[1]
             else:
-                ff_x, ff_y = self.rover_vel_frd[0], self.rover_vel_frd[1]
+                rel_x, rel_y = (self.qr_vel_frd[0], self.qr_vel_frd[1]) if ff_source == "qr" else (self.rover_vel_frd[0], self.rover_vel_frd[1])
+                if self._fresh(self.position_ts, 2.0):
+                    yaw_rad = math.radians(self.yaw_deg or 0.0)
+                    uav_f = self.vel_n_mps * math.cos(yaw_rad) + self.vel_e_mps * math.sin(yaw_rad)
+                    uav_r = -self.vel_n_mps * math.sin(yaw_rad) + self.vel_e_mps * math.cos(yaw_rad)
+                    ff_x = max(-self.max_follow_speed_mps, min(self.max_follow_speed_mps, (uav_f + rel_x) * 0.85))
+                    ff_y = max(-self.max_follow_speed_mps, min(self.max_follow_speed_mps, (uav_r + rel_y) * 0.85))
+                else:
+                    ff_x, ff_y = rel_x * 0.65, rel_y * 0.65
             if use_pid:
-                return self.xy_pid.step(float(body_frd[0]), float(body_frd[1]), self.clock(), ff_vx=ff_x * 0.65, ff_vy=ff_y * 0.65)
-            vx = max(-self.max_follow_speed_mps, min(self.max_follow_speed_mps, float(body_frd[0]) * gain + ff_x * 0.65))
-            vy = max(-self.max_follow_speed_mps, min(self.max_follow_speed_mps, float(body_frd[1]) * gain + ff_y * 0.65))
+                return self.xy_pid.step(
+                    float(body_frd[0]),
+                    float(body_frd[1]),
+                    self.clock(),
+                    ff_vx=ff_x,
+                    ff_vy=ff_y,
+                    engaged=(self.control_owner == "companion_onboard"),
+                )
+            vx = max(-self.max_follow_speed_mps, min(self.max_follow_speed_mps, float(body_frd[0]) * gain + ff_x))
+            vy = max(-self.max_follow_speed_mps, min(self.max_follow_speed_mps, float(body_frd[1]) * gain + ff_y))
             return round(vx, 3), round(vy, 3)
         if self.target_offset is not None:
             dx, dy = self.target_offset
@@ -775,12 +791,31 @@ class Mission:
             return round(vx, 3), round(vy, 3)
         return 0.0, 0.0
 
-    def fresh_landing_target(self):
-        """Return MAVLink LANDING_TARGET (#149) payload dict during align/descend when QR pose is fresh."""
+    def set_pid_gains(self, kp=None, ki=None, kd=None, max_accel=None):
+        """Safely update horizontal PID gains with non-negative validation and integrator reset."""
+        for name, val in (("kp", kp), ("ki", ki), ("kd", kd)):
+            if val is not None and float(val) < 0.0:
+                raise ValueError(f"{name} must be >= 0")
+        if max_accel is not None and float(max_accel) <= 0.0:
+            raise ValueError("max_accel must be > 0")
         with self.lock:
-            if self.control_mode != "flight" or self.authority_latched_out or self.control_owner != "companion_onboard":
+            self.xy_pid.set_gains(kp=kp, ki=ki, kd=kd, max_accel=max_accel)
+            self.xy_pid.reset()
+            return {
+                "kp": self.xy_pid.kp,
+                "ki": self.xy_pid.ki,
+                "kd": self.xy_pid.kd,
+                "max_accel": self.xy_pid.max_accel,
+            }
+
+    def fresh_landing_target(self):
+        """Return MAVLink LANDING_TARGET (#149) payload dict during align/descend/landing_native when QR pose is fresh."""
+        with self.lock:
+            if self.control_mode != "flight" or self.authority_latched_out:
                 return None
-            if self.phase not in ("align", "descend"):
+            if self.phase not in ("align", "descend", "landing_native"):
+                return None
+            if self.phase != "landing_native" and self.control_owner != "companion_onboard":
                 return None
             gates = self._gates()
             if not gates["camera"] or not gates["rover_qr"]:
@@ -824,7 +859,18 @@ class Mission:
                 else:
                     if self.gimbal_zoom > 1.05:
                         self.requested_gimbal_zoom = 1.0
-                    vz = 0.0
+                    qr_acquire_alt = max(self.min_follow_alt_m + 1.0, 4.5)
+                    tag_centered = (
+                        self.tag_body_frd is not None
+                        and math.hypot(self.tag_body_frd[0], self.tag_body_frd[1]) <= max(1.2, (agl or 6.0) * 0.28)
+                    ) or (
+                        self.target_offset is not None
+                        and math.hypot(self.target_offset[0], self.target_offset[1]) <= 0.35
+                    )
+                    if agl is not None and agl > qr_acquire_alt and tag_centered:
+                        vz = round(min(0.4, self.max_descent_speed_mps), 3)
+                    else:
+                        vz = 0.0
                 return (vx, vy, vz, 0.0)
             if self.phase == "align":
                 if not gates["rover_qr"]:
@@ -1022,6 +1068,13 @@ class Mission:
                 "active_tag_id": self.active_tag_id,
                 "decision_margin": self.decision_margin,
                 "rover_vel_frd": list(self.rover_vel_frd),
+                "tracking_err_m": (
+                    round(math.hypot(self.qr_body_frd[0], self.qr_body_frd[1]), 3)
+                    if self.qr_body_frd is not None else (
+                        round(math.hypot(self.tag_body_frd[0], self.tag_body_frd[1]), 3)
+                        if self.tag_body_frd is not None else None
+                    )
+                ),
                 "landing_target_tx_count": self.landing_target_tx_count,
                 "tag_body_frd": list(self.tag_body_frd) if self.tag_body_frd is not None else None,
                 "qr_body_frd": list(self.qr_body_frd) if self.qr_body_frd is not None else None,

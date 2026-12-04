@@ -96,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"ok": False, "reason": "Unknown endpoint"})
 
     def do_POST(self):
-        if self.path not in ("/api/mission", "/api/geometry"):
+        if self.path not in ("/api/mission", "/api/geometry", "/api/pid"):
             self._json(404, {"ok": False, "reason": "Unknown endpoint"})
             return
         if not hmac.compare_digest(self.headers.get("X-Daloft-Token", "").encode(), self.token):
@@ -124,6 +124,17 @@ class Handler(BaseHTTPRequestHandler):
                         self._json(503, {"ok": False, "reason": "Geometry storage unavailable"})
                         return
                 self._json(200, {"ok": True, "reason": "Dimensions saved"})
+                return
+            if self.path == "/api/pid":
+                if not isinstance(payload, dict):
+                    raise ValueError
+                updated = self.mission.set_pid_gains(
+                    kp=payload.get("kp"),
+                    ki=payload.get("ki"),
+                    kd=payload.get("kd"),
+                    max_accel=payload.get("max_accel"),
+                )
+                self._json(200, {"ok": True, "pid": updated, "reason": "PID gains updated"})
                 return
             if not isinstance(payload, dict) or payload.get("action") not in ALLOWED_ACTIONS:
                 raise ValueError

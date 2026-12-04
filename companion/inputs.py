@@ -69,10 +69,14 @@ def _request_telemetry_streams(mav, target_system, stack):
         (1, 500_000),    # SYS_STATUS @ 2 Hz
         (24, 500_000),   # GPS_RAW_INT @ 2 Hz
         (30, 100_000),   # ATTITUDE @ 10 Hz
-        (32, 100_000),   # LOCAL_POSITION_NED @ 10 Hz
+        (32, 50_000),    # LOCAL_POSITION_NED @ 20 Hz
         (65, 200_000),   # RC_CHANNELS @ 5 Hz
-        (132, 200_000),  # DISTANCE_SENSOR @ 5 Hz
+        (100, 200_000),  # OPTICAL_FLOW @ 5 Hz
+        (132, 100_000),  # DISTANCE_SENSOR @ 10 Hz
+        (193, 500_000),  # EKF_STATUS_REPORT (ArduPilot) @ 2 Hz
+        (230, 500_000),  # ESTIMATOR_STATUS (PX4) @ 2 Hz
         (245, 500_000),  # EXTENDED_SYS_STATE @ 2 Hz
+        (330, 200_000),  # OBSTACLE_DISTANCE @ 5 Hz
     )
     for msg_id, interval_us in intervals:
         mav.command_long_send(
@@ -219,7 +223,7 @@ def telemetry_loop(mission, settings, stop, ext_nav_bridge=None):
                     if lt is not None:
                         _send_landing_target(link.mav, lt)
                         mission.mark_landing_target_sent()
-                    next_sp = now + 0.1
+                    next_sp = now + 0.05  # 20 Hz offboard stream rate
 
                 msg = link.recv_match(blocking=True, timeout=0.05)
                 while msg is not None and not stop.is_set():
@@ -333,32 +337,42 @@ def detect_markers(image, detector, qr_decoder, tag_id, qr_payload):
 
 
 class LatestFrameGrabber:
-    """Continuously drains OpenCV VideoCapture so inference always reads the newest frame (zero queue lag)."""
+    """Continuously drains OpenCV VideoCapture so inference reads newest capture-timestamped frame."""
 
-    def __init__(self, capture, stop_event):
+    def __init__(self, capture, stop_event, max_misses: int = 10):
         self.capture = capture
         self.stop_event = stop_event
+        self.max_misses = int(max_misses)
         self.lock = Lock()
         self.frame = None
+        self.frame_ts = None
         self.seq = 0
         self.ok = True
         self._thread = Thread(target=self._run, daemon=True)
         self._thread.start()
 
     def _run(self):
+        misses = 0
         while not self.stop_event.is_set() and self.capture.isOpened():
             ok, frame = self.capture.read()
             if not ok or frame is None:
-                with self.lock:
-                    self.ok = False
-                break
+                misses += 1
+                if misses >= self.max_misses:
+                    with self.lock:
+                        self.ok = False
+                    break
+                self.stop_event.wait(0.005)
+                continue
+            misses = 0
+            cap_ts = monotonic()
             with self.lock:
                 self.frame = frame
+                self.frame_ts = cap_ts
                 self.seq += 1
 
     def read_latest(self, last_seq: int):
         with self.lock:
-            return self.ok, self.frame, self.seq if self.seq != last_seq else last_seq
+            return self.ok, self.frame, (self.seq if self.seq != last_seq else last_seq), self.frame_ts
 
 
 def _make_outdoor_aruco_detector(cv2_mod, dictionary):
@@ -426,7 +440,7 @@ def camera_loop(mission, settings, stop):
             gimbal_pitch = float(settings.get("default_gimbal_pitch_deg", -45.0))
 
             while not stop.is_set() and capture.isOpened():
-                ok, frame, seq = grabber.read_latest(last_seq)
+                ok, frame, seq, capture_ts = grabber.read_latest(last_seq)
                 if not ok:
                     mission.set_camera_error(f"Camera read failed: {source_val}")
                     break
@@ -477,6 +491,7 @@ def camera_loop(mission, settings, stop):
                     detector_backend=est["detector_backend"],
                     active_tag_id=est["active_tag_id"],
                     decision_margin=est["decision_margin"],
+                    capture_ts=capture_ts,
                 )
 
                 if not is_frozen and now >= next_preview:
