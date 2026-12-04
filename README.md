@@ -2,9 +2,19 @@
 
 [![Daloft Verification CI](https://github.com/balax-24/rover-autonomy-daloft/actions/workflows/ci.yml/badge.svg)](https://github.com/balax-24/rover-autonomy-daloft/actions/workflows/ci.yml)
 
-A multi-autopilot (`PX4` & `ArduPilot Copter`) companion architecture for Raspberry Pi 5 + SIYI A8 Mini gimbal camera, covering **AprilTag (`36h11`) moving-rover tracking**, **same-deck QR landing evaluation**, **bidirectional MAVLink 2 telemetry & heartbeat**, **onboard autonomous takeover (`OFFBOARD` / `GUIDED`)**, and **fail-safe manual takeover lockout**.
+**About:** Production companion-computer autonomy stack for **Raspberry Pi 5 + SIYI A8 Mini gimbal camera**, supporting both **PX4 (`OFFBOARD` / `AUTO.LAND`)** and **ArduPilot Copter (`GUIDED` / `LAND`)**. Designed for high-altitude (`20–70+ m`) autonomous takeoff, GPS-denied visual navigation (`OpenVINS` / optical flow + rangefinder), `AprilTag 36h11` moving-rover velocity matching, cone-guarded QR deck descent (`DESC`), and fail-closed human takeover safety.
 
-> **Current Release Posture:** The `companion` companion stack is **bench- and SITL-ready for telemetry, hardware preflight gating, onboard takeover, and manual takeover lockout**. Live moving-deck descent remains **locked (`moving_deck_descent: false`)** until airframe qualification, optical latency benchmarking, and staged flight gates in [docs/REAL_FLIGHT_PLAN.md](docs/REAL_FLIGHT_PLAN.md) pass.
+> **Current Release Posture:** All core companion software, 20 Hz closed-loop simulation physics checks (`6/6`), and regression suites (`22/22`) are complete and passing. Live moving-deck descent remains **locked (`allow_auto_landing: false`)** in `config.example.json` until props-off bench checks ([docs/PROPS_OFF_VALIDATION.md](docs/PROPS_OFF_VALIDATION.md)), camera calibration, and staged outdoor flights pass on the target airframe.
+
+---
+
+## Key Capabilities & Mission Sequence (`ARM -> DESC -> LAND`)
+
+1. **Pre-Flight Safety Gating (`idle`):** Verifies live FC `HEARTBEAT`, autopilot stack match (`px4` / `ardupilot`), healthy IMU/EKF/GNSS or external VIO/flow odometry, battery reserve, RC receiver link, geofence bounds, obstacle LiDAR (`OBSTACLE_DISTANCE #330`), and fresh unfrozen camera frames (`blake2b`).
+2. **Takeoff & High-Altitude Envelope (`arming -> taking_off -> searching`):** Supports pilot manual hover takeover (`engage`) or config-gated autonomous climb (`auto_launch`), pitching SIYI gimbal to `-45°` and engaging `3×` search zoom above `coarse_approach_alt_m` (`12 m`).
+3. **Kalman + Anti-Windup Moving-Rover Follow (`following`):** Uses `pupil-apriltags` nested outer/inner tags (`solvePnP` 3D FRD pose) + a latency-compensated 3-axis Constant-Velocity Kalman Filter (`tracker.py`) + slew-limited anti-windup PID + ego-velocity feedforward to smoothly match rover speed while descending into `1×` QR decoding range.
+4. **Align & Precision Descent (`align -> DESC / descend -> landing_native -> landed`):** Pitches SIYI gimbal to `-90°` nadir (`1×` calibrated), centers `< 0.30 m` over `landing_qr`, descends at bounded speed (`max_descent_speed_mps`) inside a narrowing safety cone (`max(0.35, agl * 0.28)`), halts instantly on sudden rangefinder drops (`>= 1.2 m`) or obstacles (`< 1.8 m`), streams passive `LANDING_TARGET (#149)` precision-landing beacons through `commit_height_m` (`1.2 m`), and hands touchdown cleanly to native FC `AUTO.LAND` / `LAND`.
+5. **Fail-Closed Manual Takeover Lockout (`manual_takeover`):** Physical RC switch override, stale/frozen camera, EKF/VIO loss, or geofence violation halts velocity setpoints immediately and locks companion authority (`authority_latched_out`) until disarmed on the ground.
 
 ---
 
@@ -12,8 +22,9 @@ A multi-autopilot (`PX4` & `ArduPilot Copter`) companion architecture for Raspbe
 
 | Path | Purpose | Status |
 |---|---|---|
-| [`companion/`](companion/) | **Primary Companion & GCS Runtime** — MAVLink 2 telemetry/control bridge, AprilTag + QR vision pipeline, preflight & takeover state machine, mobile/desktop Ground Control web UI, blackbox logger, and VIO/flow bridges. | Active Release |
-| [`docs/`](docs/) | System architecture, feature specs, field & SITL guides, QGC setup, props-off validation checklist, flight-readiness roadmap, and plain-English PDF brief. | Active Docs |
+| [`start_daloft.bat`](start_daloft.bat) | **One-Click Windows Launcher** — auto-creates `.venv`, copies `config.local.json`, and launches PX4, ArduPilot, Demo, Bench Audit, or SITL Tests. | Ready |
+| [`companion/`](companion/) | **Primary Companion & GCS Runtime** — MAVLink 2 bridge (`20 Hz`), AprilTag + QR + YOLOv8 pipeline, 6-state KF + anti-windup PID, VIO/flow UDP bridges, `10 Hz` blackbox logger, pre-flight `bench_check.py`, and Ground Control web UI. | Active Release |
+| [`docs/`](docs/) | System architecture, feature specs, field & SITL guides, QGC setup, props-off validation checklist, roadmap, and plain-English PDF briefs. | Active Docs |
 | [`companion/qgc/`](companion/qgc/) | Reusable read-only QGroundControl mobile Fly View QML overlay (`DaloftBenchTelemetryPanel.qml`) + pinned-version guide. | Active Component |
 | [`training/`](training/) | Two-class (`rover_apriltag`, `landing_qr`) YOLOv8 training & export pipeline (`train_yolov8.py`, `run_training_yolov8.bat`) for NVIDIA GPU hosts. | Training Tooling |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Staged engineering roadmap from bench props-off -> SITL -> field hover -> GNSS follow -> GPS-denied & moving deck. | Planning |
@@ -24,24 +35,45 @@ A multi-autopilot (`PX4` & `ArduPilot Copter`) companion architecture for Raspbe
 
 ---
 
-## Quick Start (`companion/` Runtime & GCS)
+## Quick Start
+
+### Windows (One-Click `.bat`)
+Double-click [`start_daloft.bat`](start_daloft.bat) (or run from PowerShell):
+```powershell
+.\start_daloft.bat px4        # Live PX4 flight/bench mode (:8080)
+.\start_daloft.bat ardupilot  # Live ArduPilot flight/bench mode (:8080)
+.\start_daloft.bat demo       # Passive UI demo (zero MAVLink TX)
+.\start_daloft.bat check      # Pre-flight hardware & FRD sign check (props off)
+.\start_daloft.bat test       # Unit + 20 Hz closed-loop SITL physics suite
+```
+
+### Linux / Raspberry Pi 5 (`companion/` Runtime & GCS)
 
 ```sh
 cd companion
 python3 -m venv .venv
-# Linux / Raspberry Pi: . .venv/bin/activate
-# Windows PowerShell:  .\.venv\Scripts\Activate.ps1
+. .venv/bin/activate
 pip install -r requirements.txt
 
-# 1. Edit config.example.json (telemetry endpoint, baud, camera RTSP URL or index)
+# 1. Edit config.example.json -> config.local.json (telemetry endpoint, baud, camera RTSP URL or index)
 # 2. Launch real-hardware GCS (defaults to --source live --control-mode flight, fixed pass: daloft_aero)
-python server.py --stack px4 --config config.example.json --bind 0.0.0.0 --port 8080
+python server.py --stack px4 --config config.local.json --bind 0.0.0.0 --port 8080
 ```
 
 - Open `http://127.0.0.1:8080` (or `http://<pi-ip>:8080` on your isolated test network).
 - Use `--stack ardupilot` for ArduPilot Copter.
 - Use `--control-mode observe` for strictly passive read-only bench observation (zero MAVLink TX).
-- Run unit tests: `python -B -m unittest -v` inside `companion/`.
+- Run all software checks: `python -B -m unittest -v` and `python -B sitl_sim_test.py` inside `companion/`.
+
+---
+
+## Contributors & Maintainers
+
+- **Balaharish S** ([@balax-24](https://github.com/balax-24)) — Author & Lead UAV Autonomy Developer (Daloft Aerospace).
+
+### Suggested GitHub "About" Sidebar Metadata
+- **Description:** `Autonomous PX4/ArduPilot Raspberry Pi 5 companion stack for high-altitude (20-70m+) GPS-denied flight, AprilTag moving-rover tracking, cone-guarded QR descent, and fail-safe takeover.`
+- **Topics:** `px4` · `ardupilot` · `mavlink` · `apriltag` · `raspberry-pi-5` · `siyi-a8-mini` · `autonomous-drone` · `precision-landing` · `kalman-filter` · `computer-vision`
 
 ---
 
