@@ -35,6 +35,10 @@ jobs:
         working-directory: companion
         run: python3 -B -m unittest test_companion.MissionTests test_companion.GeometryTests test_companion.HttpTests test_companion.TakeoverTests -v
 
+      - name: Run closed-loop 20 Hz SITL physics simulation suite
+        working-directory: companion
+        run: python3 -B sitl_sim_test.py && python3 bench_check.py --config config.example.json --config-only
+
       - name: Verify dashboard inline JavaScript syntax
         run: |
           python3 - <<'PY'

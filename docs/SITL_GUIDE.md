@@ -66,5 +66,21 @@ python3 companion/replay_log.py companion/logs/sortie-20261203-120000.jsonl --ev
 Recommended tuning order in `config.local.json`:
 1. **`kp` (`0.60–0.85`) & `kd` (`0.08–0.18`)**: Raise `kd` if the drone overshoots above the moving rover; lower `kp` if oscillating.
 2. **`max_accel_mps2` (`1.2–2.2`)**: Caps sudden jerk during rover acceleration or wind gusts (`VelocityPIDController` slew limiter).
-3. **`commit_height_m` (`1.0–1.5`)**: Tune so FC native `AUTO.LAND` / `LAND` touches down smoothly without floating over the moving deck.
+3. **`commit_height_m` (`1.0–1.5`)**: Tune so FC native `AUTO.LAND` / `LAND` touches down smoothly without floating over the moving deck (enable FC `PRECLAND` so `LANDING_TARGET #149` continues guiding touchdown).
 4. **`obstacle_stop_m` (`1.5–2.5`)**: Minimum clearance distance enforced when a LiDAR/depth sensor publishes MAVLink `OBSTACLE_DISTANCE` (`#330`).
+
+---
+
+## 5. Pre-Hardware Closed-Loop Physics Sim & Bench Sign Check
+
+Before powering motors on real hardware, run both built-in verifiers:
+
+```bash
+# 1. Closed-loop 20 Hz PX4 + ArduPilot moving-rover + fault physics simulator (zero hardware required)
+python3 companion/sitl_sim_test.py
+
+# 2. Live props-off bench audit (config, Pi thermals, SIYI gimbal, live camera FRD signs, MAVLink heartbeat)
+python3 companion/bench_check.py --config companion/config.local.json --stack px4 --probe-gimbal --camera-sign-check --probe-mavlink
+```
+
+> **Mandatory FRD Camera Sign Verification:** During `--camera-sign-check`, hold AprilTag ID `0` **in front** of the drone's nose (`+Forward > 0`), move it **right** (`+Right > 0`), and place it **below** the drone (`+Down > 0`). Never arm propellers if any axis sign is inverted!

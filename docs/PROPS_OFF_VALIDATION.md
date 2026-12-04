@@ -6,6 +6,8 @@
 
 ## 1. Test Setup
 - Environment: `companion/.venv` with `pymavlink`, `pyserial`, `opencv-python`.
+- Automated Closed-Loop Physics Sim (run BEFORE connecting hardware): `python3 companion/sitl_sim_test.py` (`6/6` 20 Hz scenarios).
+- Pre-Flight Sign & Link Audit: `python3 companion/bench_check.py --config companion/config.local.json --stack px4 --probe-gimbal --camera-sign-check --probe-mavlink`.
 - Config: Copy `config.example.json` to `config.local.json`; for indoor desk testing without GPS lock, set `"require_gps_fix": false` and `"allow_disarmed_bench_takeover": true` (must be `true`/`false` respectively for outdoor flight!).
 - Operator pass: `daloft_aero`.
 
