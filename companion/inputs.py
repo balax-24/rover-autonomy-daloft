@@ -3,6 +3,7 @@ import hashlib
 import logging
 import math
 import os
+os.environ.setdefault("MAVLINK20", "1")
 from threading import Lock, Thread
 from time import monotonic
 
@@ -164,6 +165,7 @@ def _send_landing_target(mav, lt: dict):
 
 
 def telemetry_loop(mission, settings, stop, ext_nav_bridge=None):
+    os.environ.setdefault("MAVLINK20", "1")
     from pymavlink import mavutil
 
     comp_id = int(settings.get("companion_component_id", MAV_COMP_ID_ONBOARD_COMPUTER))
@@ -182,6 +184,7 @@ def telemetry_loop(mission, settings, stop, ext_nav_bridge=None):
             next_sp = 0.0
             next_odom = 0.0
             streams_requested = False
+            global_origin_sent = False
 
             while not stop.is_set():
                 if not flight_mode_active:
@@ -204,6 +207,12 @@ def telemetry_loop(mission, settings, stop, ext_nav_bridge=None):
                     if res is not None:
                         sample, _ = res
                         send_mavlink_odometry(link.mav, sample)
+                        if streams_requested and not global_origin_sent:
+                            origin_lat = int(round(float(settings.get("vio_origin_lat", 47.3979711)) * 1e7))
+                            origin_lon = int(round(float(settings.get("vio_origin_lon", 8.5461637)) * 1e7))
+                            origin_alt_mm = int(round(float(settings.get("vio_origin_alt_m", 0.0)) * 1000.0))
+                            link.mav.set_gps_global_origin_send(settings["system_id"], origin_lat, origin_lon, origin_alt_mm)
+                            global_origin_sent = True
                     next_odom = now + 0.05  # 20 Hz ODOMETRY (#331)
 
                 fc_cmd = mission.consume_pending_fc_command()
@@ -256,6 +265,7 @@ def telemetry_loop(mission, settings, stop, ext_nav_bridge=None):
                                 eph=getattr(msg, "eph", None),
                             )
                         elif mtype == "LOCAL_POSITION_NED":
+                            t_boot_ms = getattr(msg, "time_boot_ms", None)
                             mission.update_position(
                                 alt_m=-float(msg.z),
                                 vx=float(msg.vx),
@@ -263,6 +273,7 @@ def telemetry_loop(mission, settings, stop, ext_nav_bridge=None):
                                 vz=float(msg.vz),
                                 x_n=float(msg.x),
                                 y_e=float(msg.y),
+                                fc_time_s=(float(t_boot_ms) * 1e-3 if t_boot_ms is not None else None),
                             )
                         elif mtype == "DISTANCE_SENSOR":
                             curr_cm = int(getattr(msg, "current_distance", 0))
@@ -340,8 +351,10 @@ class LatestFrameGrabber:
     """Continuously drains OpenCV VideoCapture so inference reads newest capture-timestamped frame."""
 
     def __init__(self, capture, stop_event, max_misses: int = 10):
+        from threading import Event
         self.capture = capture
         self.stop_event = stop_event
+        self.local_stop = Event()
         self.max_misses = int(max_misses)
         self.lock = Lock()
         self.frame = None
@@ -351,9 +364,13 @@ class LatestFrameGrabber:
         self._thread = Thread(target=self._run, daemon=True)
         self._thread.start()
 
+    def stop(self):
+        self.local_stop.set()
+        self._thread.join(timeout=1.5)
+
     def _run(self):
         misses = 0
-        while not self.stop_event.is_set() and self.capture.isOpened():
+        while not self.stop_event.is_set() and not self.local_stop.is_set() and self.capture.isOpened():
             ok, frame = self.capture.read()
             if not ok or frame is None:
                 misses += 1
@@ -413,6 +430,7 @@ def camera_loop(mission, settings, stop):
 
     while not stop.is_set():
         capture = None
+        grabber = None
         try:
             if not source_val:
                 mission.set_camera_error("No camera source configured (set config 'camera' or DALOFT_RTSP_URL)")
@@ -421,6 +439,8 @@ def camera_loop(mission, settings, stop):
             if source_val.isdigit():
                 capture = cv2.VideoCapture(int(source_val))
             else:
+                if source_val.lower().startswith("rtsp://"):
+                    os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;0|reorder_queue_size;0")
                 capture = cv2.VideoCapture(source_val, cv2.CAP_FFMPEG, params)
                 capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
@@ -472,11 +492,13 @@ def camera_loop(mission, settings, stop):
                     last_change_ts = now
                 is_frozen = (now - last_change_ts) > cam_timeout
 
+                allow_qr = mission.phase in ("following", "align", "descend", "landing_native")
                 est = pose_est.detect_and_estimate(
                     frame, tag_detector, qr_decoder,
                     settings["tag_id"], settings["qr_payload"],
                     gimbal_pitch_deg=gimbal_pitch,
                     zoom_level=gimbal.zoom_level,
+                    allow_standalone_qr=allow_qr,
                 )
                 mission.vision(
                     est["tag_ok"],
@@ -506,6 +528,8 @@ def camera_loop(mission, settings, stop):
             mission.set_camera_error(f"OpenCV camera error: {type(err).__name__}")
             LOG.warning("Camera processing unavailable; retrying")
         finally:
+            if grabber is not None:
+                grabber.stop()
             if capture is not None:
                 capture.release()
         stop.wait(1.0)

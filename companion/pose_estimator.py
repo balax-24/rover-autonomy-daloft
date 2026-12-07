@@ -74,8 +74,9 @@ class MarkerPoseEstimator:
         import numpy as np
 
         half = edge_m / 2.0
+        # OpenCV SOLVEPNP_IPPE_SQUARE requires corners in (-h,+h), (+h,+h), (+h,-h), (-h,-h) order
         obj_pts = np.array(
-            [[-half, -half, 0.0], [half, -half, 0.0], [half, half, 0.0], [-half, half, 0.0]],
+            [[-half, half, 0.0], [half, half, 0.0], [half, -half, 0.0], [-half, -half, 0.0]],
             dtype=np.float64,
         )
         img_pts = np.asarray(corners_2d, dtype=np.float64).reshape(4, 2)
@@ -132,6 +133,7 @@ class MarkerPoseEstimator:
     def detect_and_estimate(
         self, image, detector, qr_decoder, tag_id: int, qr_payload: str,
         gimbal_pitch_deg: float = -45.0, zoom_level: float = 1.0,
+        allow_standalone_qr: bool = False,
     ):
         """Return detection, nested-tag selection, and 3D FRD pose dictionary."""
         h, w = image.shape[:2]
@@ -192,14 +194,26 @@ class MarkerPoseEstimator:
             decision_margin = round(margin, 1)
             break
 
-        if tag_ok:
-            payload, qr_pts, _ = qr_decoder.detectAndDecode(image)
+        if tag_ok or allow_standalone_qr:
+            try:
+                payload, qr_pts, _ = qr_decoder.detectAndDecode(image)
+            except Exception:
+                payload, qr_pts = "", None
             if payload == qr_payload:
                 qr_ok = True
-                if not zoom_uncalibrated and qr_pts is not None and len(qr_pts) > 0:
-                    tvec_qr = self._solve_square_pnp(qr_pts[0], self.qr_edge_m, w, h)
-                    if tvec_qr is not None:
-                        qr_body_frd = self.cam_to_body_frd(*tvec_qr, gimbal_pitch_deg)
+                if qr_pts is not None and len(qr_pts) > 0:
+                    pts_qr = qr_pts[0]
+                    if offset_norm is None or allow_standalone_qr:
+                        qcx = float(pts_qr[:, 0].mean())
+                        qcy = float(pts_qr[:, 1].mean())
+                        offset_norm = (
+                            round((qcx / max(1.0, float(w)) - 0.5) * 2.0, 3),
+                            round((qcy / max(1.0, float(h)) - 0.5) * 2.0, 3),
+                        )
+                    if not zoom_uncalibrated:
+                        tvec_qr = self._solve_square_pnp(pts_qr, self.qr_edge_m, w, h)
+                        if tvec_qr is not None:
+                            qr_body_frd = self.cam_to_body_frd(*tvec_qr, gimbal_pitch_deg)
 
         return {
             "tag_ok": tag_ok,

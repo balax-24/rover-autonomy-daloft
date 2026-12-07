@@ -198,6 +198,8 @@ class VelocityPIDController:
         self._prev_err = None
         self._prev_cmd = (0.0, 0.0)
         self._prev_ts = None
+        self._d_err = (0.0, 0.0)
+        self._prev_meas_ts = None
 
     def set_gains(
         self,
@@ -225,6 +227,8 @@ class VelocityPIDController:
         self._prev_err = None
         self._prev_cmd = (0.0, 0.0)
         self._prev_ts = None
+        self._d_err = (0.0, 0.0)
+        self._prev_meas_ts = None
 
     def step(
         self,
@@ -238,10 +242,21 @@ class VelocityPIDController:
         if self._prev_ts is None:
             dt = 0.1
             dx, dy = 0.0, 0.0
+            self._prev_meas_ts = now_s
         else:
             dt = max(0.02, min(0.5, now_s - self._prev_ts))
-            dx = (err_x - self._prev_err[0]) / dt if self._prev_err else 0.0
-            dy = (err_y - self._prev_err[1]) / dt if self._prev_err else 0.0
+            if self._prev_err is not None and (abs(err_x - self._prev_err[0]) > 1e-6 or abs(err_y - self._prev_err[1]) > 1e-6):
+                dt_m = max(0.04, min(0.5, now_s - (self._prev_meas_ts if self._prev_meas_ts is not None else self._prev_ts)))
+                raw_dx = max(-5.0, min(5.0, (err_x - self._prev_err[0]) / dt_m))
+                raw_dy = max(-5.0, min(5.0, (err_y - self._prev_err[1]) / dt_m))
+                dx = 0.5 * self._d_err[0] + 0.5 * raw_dx
+                dy = 0.5 * self._d_err[1] + 0.5 * raw_dy
+                self._d_err = (dx, dy)
+                self._prev_meas_ts = now_s
+            else:
+                dx = 0.85 * self._d_err[0]
+                dy = 0.85 * self._d_err[1]
+                self._d_err = (dx, dy)
 
         raw_vx = self.kp * err_x + self.ki * self._int_x + self.kd * dx + ff_vx
         raw_vy = self.kp * err_y + self.ki * self._int_y + self.kd * dy + ff_vy

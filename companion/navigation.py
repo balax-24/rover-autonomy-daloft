@@ -69,18 +69,21 @@ class ExternalNavBridge:
 
 
 def send_mavlink_odometry(mav, sample: dict) -> None:
-    """Publish MAVLink 2 ODOMETRY (#331) in NED/FRD to PX4 EKF2 or ArduPilot EKF3."""
+    """Publish MAVLink 2 ODOMETRY (#331) in LOCAL_NED to PX4 EKF2 or ArduPilot EKF3."""
     cov = float(sample.get("cov_xy", 0.02))
     pose_cov = [cov] + [0.0] * 20
     pose_cov[6] = cov
     pose_cov[11] = cov
+    pose_cov[15] = cov
+    pose_cov[18] = cov
+    pose_cov[20] = cov
     vel_cov = [cov] + [0.0] * 20
     vel_cov[6] = cov
     vel_cov[11] = cov
     mav.odometry_send(
         0,                  # time_usec
-        1,                  # MAV_FRAME_LOCAL_NED
-        12,                 # MAV_FRAME_BODY_FRD
+        1,                  # MAV_FRAME_LOCAL_NED (pose)
+        1,                  # MAV_FRAME_LOCAL_NED (velocities are in local NED)
         sample["x"], sample["y"], sample["z"],
         sample["q"],
         sample["vx"], sample["vy"], sample["vz"],
