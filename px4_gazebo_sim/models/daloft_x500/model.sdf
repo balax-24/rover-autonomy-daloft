@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sdf version="1.9">
+  <model name="daloft_x500">
+    <include merge="true">
+      <uri>model://x500</uri>
+    </include>
+
+    <!-- 2-Axis Horizon-Stabilized Gimbal (SIYI A8 Mini Roll + Pitch simulation) -->
+    <link name="gimbal_roll_link">
+      <pose relative_to="base_link">0.12 0.0 -0.05 0 0 0</pose>
+      <inertial>
+        <mass>0.02</mass>
+        <inertia><ixx>2e-5</ixx><ixy>0</ixy><ixz>0</ixz><iyy>2e-5</iyy><iyz>0</iyz><izz>2e-5</izz></inertia>
+      </inertial>
+    </link>
+    <joint name="gimbal_roll_joint" type="revolute">
+      <parent>base_link</parent>
+      <child>gimbal_roll_link</child>
+      <axis>
+        <xyz>1 0 0</xyz>
+        <limit>
+          <lower>-0.80</lower>
+          <upper>0.80</upper>
+          <effort>3.0</effort>
+          <velocity>8.0</velocity>
+        </limit>
+        <dynamics><damping>0.08</damping><friction>0.005</friction></dynamics>
+      </axis>
+    </joint>
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>gimbal_roll_joint</joint_name>
+      <topic>/daloft/gimbal/roll_cmd</topic>
+      <p_gain>2.5</p_gain>
+      <i_gain>0.05</i_gain>
+      <d_gain>0.12</d_gain>
+      <initial_position>0.0</initial_position>
+    </plugin>
+
+    <!-- Pitchable Gimbal Link (SIYI A8 Mini simulation) -->
+    <link name="gimbal_camera_link">
+      <pose relative_to="gimbal_roll_link">0.0 0.0 0.0 0 0 0</pose>
+      <inertial>
+        <mass>0.05</mass>
+        <inertia>
+          <ixx>0.00004</ixx>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyy>0.00004</iyy>
+          <iyz>0</iyz>
+          <izz>0.00004</izz>
+        </inertia>
+      </inertial>
+      <visual name="gimbal_housing">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.045 0.050 0.045</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>0.12 0.12 0.14 1</ambient>
+          <diffuse>0.16 0.16 0.18 1</diffuse>
+        </material>
+      </visual>
+      <visual name="gimbal_lens">
+        <pose>0.025 0 0 0 1.5707963 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.015</radius>
+            <length>0.012</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>0.04 0.04 0.06 1</ambient>
+          <diffuse>0.06 0.06 0.10 1</diffuse>
+        </material>
+      </visual>
+
+      <!-- 1280x720, 81 deg HFOV Camera with subtle Gaussian noise so stationary frames are unique -->
+      <sensor name="siyi_a8_camera" type="camera">
+        <pose>0.03 0 0 0 0 0</pose>
+        <camera>
+          <horizontal_fov>1.4137167</horizontal_fov>
+          <image>
+            <width>1280</width>
+            <height>720</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.08</near>
+            <far>500</far>
+          </clip>
+          <noise>
+            <type>gaussian</type>
+            <mean>0.0</mean>
+            <stddev>0.004</stddev>
+          </noise>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>12</update_rate>
+        <visualize>true</visualize>
+        <topic>/daloft/camera</topic>
+      </sensor>
+    </link>
+
+    <!-- Pitch Joint: +theta around +Y pitches downward (-45 deg SIYI = +0.7854 rad; -90 deg nadir = +1.5708 rad) -->
+    <joint name="gimbal_pitch_joint" type="revolute">
+      <parent>gimbal_roll_link</parent>
+      <child>gimbal_camera_link</child>
+      <pose relative_to="gimbal_camera_link">0 0 0 0 0 0</pose>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit>
+          <lower>-0.80</lower>
+          <upper>2.10</upper>
+          <effort>3.0</effort>
+          <velocity>8.0</velocity>
+        </limit>
+        <dynamics>
+          <damping>0.08</damping>
+          <friction>0.005</friction>
+        </dynamics>
+      </axis>
+    </joint>
+
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>gimbal_pitch_joint</joint_name>
+      <topic>/daloft/gimbal/pitch_cmd</topic>
+      <p_gain>2.5</p_gain>
+      <i_gain>0.05</i_gain>
+      <d_gain>0.12</d_gain>
+      <initial_position>0.7853982</initial_position>
+    </plugin>
+
+    <!-- Downward 1D Laser Rangefinder (0.05m - 40.0m) -->
+    <link name="rangefinder_link">
+      <pose relative_to="base_link">0 0 -0.05 0 1.5707963 0</pose>
+      <inertial>
+        <mass>0.02</mass>
+        <inertia><ixx>1e-5</ixx><ixy>0</ixy><ixz>0</ixz><iyy>1e-5</iyy><iyz>0</iyz><izz>1e-5</izz></inertia>
+      </inertial>
+      <sensor name="downward_rangefinder" type="gpu_lidar">
+        <pose>0 0 0 0 0 0</pose>
+        <topic>/daloft/rangefinder</topic>
+        <update_rate>12</update_rate>
+        <lidar>
+          <scan>
+            <horizontal>
+              <samples>1</samples>
+              <resolution>1</resolution>
+              <min_angle>0</min_angle>
+              <max_angle>0</max_angle>
+            </horizontal>
+            <vertical>
+              <samples>1</samples>
+              <resolution>1</resolution>
+              <min_angle>0</min_angle>
+              <max_angle>0</max_angle>
+            </vertical>
+          </scan>
+          <range>
+            <min>0.05</min>
+            <max>40.0</max>
+            <resolution>0.01</resolution>
+          </range>
+        </lidar>
+        <always_on>1</always_on>
+        <visualize>false</visualize>
+      </sensor>
+    </link>
+    <joint name="rangefinder_joint" type="fixed">
+      <parent>base_link</parent>
+      <child>rangefinder_link</child>
+    </joint>
+  </model>
+</sdf>
