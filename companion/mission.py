@@ -118,6 +118,7 @@ class Mission:
         self.gimbal_connected = False
         self.gimbal_pitch_deg = -45.0
         self.gimbal_zoom = 1.0
+        self.last_gimbal_move_ts = None
         self.requested_gimbal_pitch_deg = None
         self.requested_gimbal_zoom = None
         self.pose_calibrated = False
@@ -140,6 +141,15 @@ class Mission:
         self.qr_body_frd = None
         self.rover_vel_frd = (0.0, 0.0, 0.0)
         self.qr_vel_frd = (0.0, 0.0, 0.0)
+        self.uav_pose_hist = deque(maxlen=60)
+        self.rover_ned_hist = deque(maxlen=45)
+        self.rover_vel_ned = (0.0, 0.0)
+        self.fc_time_s = None
+        self.fc_time_wall_ts = None
+        self.sim_time_scale = 1.0
+        self._last_phys_wall_ts = None
+        self._phys_clock_s = 0.0
+        self.qr_tag_offsets = {}
         self.tag_tracker = TargetVelocityTracker()
         self.qr_tracker = TargetVelocityTracker(alpha=0.6, beta=0.3, max_jump_m=2.0, coast_timeout_s=0.35)
         self.xy_pid = VelocityPIDController(
@@ -159,6 +169,7 @@ class Mission:
         self.pending_mode_request = None
         self.pending_fc_command = None  # ("arm", True) | ("takeoff", alt_m)
         self.mode_request_dispatched = False
+        self.last_mode_dispatch_ts = None
         self.guidance_epoch = 0
 
     def _add_event(self, message):
@@ -169,8 +180,11 @@ class Mission:
 
     def _transition(self, phase, reason):
         if (phase, reason) != (self.phase, self.reason):
-            if phase != self.phase:
+            qr_phases = ("align", "descend")
+            if phase != self.phase and not (phase in qr_phases and self.phase in qr_phases):
                 self.xy_pid.reset()
+                self.rover_vel_ned = (0.0, 0.0)
+                self.rover_ned_hist.clear()
             self.phase, self.reason = phase, reason
             self.phase_enter_ts = self.clock()
             self._add_event(f"{phase}: {reason}")
@@ -183,6 +197,18 @@ class Mission:
     def set_camera_error(self, msg):
         with self.lock:
             self.camera_error = msg
+
+    def _phys_now(self):
+        """Monotonic physical time (matches wall-clock at 1x RTF and sim-time at sub-real-time RTF)."""
+        now = self.clock()
+        if self._last_phys_wall_ts is None:
+            self._last_phys_wall_ts = now
+            self._phys_clock_s = now
+            return self._phys_clock_s
+        dw = max(0.0, now - self._last_phys_wall_ts)
+        self._last_phys_wall_ts = now
+        self._phys_clock_s += dw * self.sim_time_scale
+        return self._phys_clock_s
 
     def _mode_matches(self, mode_str, expected_mode):
         if not mode_str or not expected_mode:
@@ -219,8 +245,9 @@ class Mission:
                 self.gps_hdop = round(float(eph) / 100.0, 2)
             self.gps_ts = self.clock()
 
-    def update_position(self, alt_m, vx=0.0, vy=0.0, vz=0.0, x_n=0.0, y_e=0.0):
+    def update_position(self, alt_m, vx=0.0, vy=0.0, vz=0.0, x_n=0.0, y_e=0.0, fc_time_s=None):
         with self.lock:
+            now = self.clock()
             self.altitude_m = round(float(alt_m), 2)
             self.pos_n_m = float(x_n)
             self.pos_e_m = float(y_e)
@@ -228,7 +255,21 @@ class Mission:
             self.vel_e_mps = float(vy)
             self.groundspeed_mps = round(math.hypot(float(vx), float(vy)), 2)
             self.vz_mps = round(float(vz), 2)
-            self.position_ts = self.clock()
+            self.position_ts = now
+            if fc_time_s is not None:
+                ft = float(fc_time_s)
+                if self.fc_time_s is None or self.fc_time_wall_ts is None or ft < self.fc_time_s:
+                    self.fc_time_s = ft
+                    self.fc_time_wall_ts = now
+                else:
+                    dw = now - self.fc_time_wall_ts
+                    df = ft - self.fc_time_s
+                    if dw >= 0.4 and 0.05 <= df <= 5.0:
+                        inst_scale = max(0.2, min(1.5, df / dw))
+                        self.sim_time_scale = 0.8 * self.sim_time_scale + 0.2 * inst_scale
+                        self.fc_time_s = ft
+                        self.fc_time_wall_ts = now
+            self.uav_pose_hist.append((self.position_ts, self.pos_n_m, self.pos_e_m, self.yaw_deg or 0.0))
 
     def update_rangefinder(self, dist_m):
         with self.lock:
@@ -284,7 +325,10 @@ class Mission:
     def update_gimbal(self, connected, pitch_deg, zoom_level=1.0):
         with self.lock:
             self.gimbal_connected = bool(connected)
-            self.gimbal_pitch_deg = round(float(pitch_deg), 1)
+            new_pitch = round(float(pitch_deg), 1)
+            if abs(new_pitch - self.gimbal_pitch_deg) > 1.5:
+                self.last_gimbal_move_ts = self.clock()
+            self.gimbal_pitch_deg = new_pitch
             self.gimbal_zoom = round(float(zoom_level), 1)
 
     def consume_gimbal_request(self):
@@ -345,15 +389,17 @@ class Mission:
             if self.pending_mode_request is None:
                 return None
             kind, target_mode = self.pending_mode_request
+            prime_wall_s = min(2.0, self.px4_prime_delay_s / max(0.25, self.sim_time_scale))
             if (
                 kind == "engage"
                 and self.stack == "px4"
                 and not self.mode_request_dispatched
                 and self.engage_requested_ts is not None
-                and (self.clock() - self.engage_requested_ts) < self.px4_prime_delay_s
+                and (self.clock() - self.engage_requested_ts) < prime_wall_s
             ):
                 return None
             self.mode_request_dispatched = True
+            self.last_mode_dispatch_ts = self.clock()
             self.pending_mode_request = None
             return (kind, target_mode)
 
@@ -391,7 +437,9 @@ class Mission:
             if not frozen:
                 self.camera = now
                 self.guidance_epoch += 1
-                tracked = self.tag_tracker.update(tag_body_frd if tag else None, now, capture_ts=capture_ts)
+                pnow = self._phys_now()
+                pcapture = (pnow - max(0.0, now - float(capture_ts)) * self.sim_time_scale) if capture_ts is not None else pnow
+                tracked = self.tag_tracker.update(tag_body_frd if tag else None, pnow, capture_ts=pcapture)
                 if tag:
                     self.tag = now
                     self.target_offset = target_offset
@@ -405,14 +453,75 @@ class Mission:
                     self.decision_margin = None
                     self.tag_body_frd = tracked["pos_frd"] if tracked else None
                     self.rover_vel_frd = tracked["vel_frd"] if tracked else (0.0, 0.0, 0.0)
-                tracked_qr = self.qr_tracker.update(qr_body_frd if (qr and tag) else None, now, capture_ts=capture_ts)
-                if qr and tag:
+                qr_active = bool(qr and (tag or self.phase in ("following", "align", "descend", "landing_native")))
+                tracked_qr = self.qr_tracker.update(qr_body_frd if qr_active else None, pnow, capture_ts=pcapture)
+                if qr_active:
                     self.qr = now
+                    if target_offset is not None and not tag:
+                        self.target_offset = target_offset
                     self.qr_body_frd = tracked_qr["pos_frd"] if tracked_qr else qr_body_frd
                     self.qr_vel_frd = tracked_qr["vel_frd"] if tracked_qr else (0.0, 0.0, 0.0)
+                    if tag and self.qr_body_frd is not None and self.tag_body_frd is not None:
+                        ox = self.qr_body_frd[0] - self.tag_body_frd[0]
+                        oy = self.qr_body_frd[1] - self.tag_body_frd[1]
+                        prev = self.qr_tag_offsets.get(self.active_tag_id, (ox, oy))
+                        self.qr_tag_offsets[self.active_tag_id] = (
+                            0.8 * prev[0] + 0.2 * ox,
+                            0.8 * prev[1] + 0.2 * oy,
+                        )
                 else:
                     self.qr_body_frd = None
                     self.qr_vel_frd = (0.0, 0.0, 0.0)
+            meas_xy = None
+            if not frozen:
+                if self.phase in ("align", "descend"):
+                    if qr_active and qr_body_frd is not None:
+                        meas_xy = (float(qr_body_frd[0]), float(qr_body_frd[1]))
+                elif qr_active and qr_body_frd is not None:
+                    meas_xy = (float(qr_body_frd[0]), float(qr_body_frd[1]))
+                elif tag and tag_body_frd is not None:
+                    off = self.qr_tag_offsets.get(active_tag_id, (0.0, 0.0))
+                    meas_xy = (float(tag_body_frd[0]) + off[0], float(tag_body_frd[1]) + off[1])
+            gimbal_slewing = (
+                self.last_gimbal_move_ts is not None
+                and 0.0 <= (now - self.last_gimbal_move_ts) < 0.7
+            )
+            if meas_xy is not None and not gimbal_slewing and self._fresh(self.position_ts, 2.0):
+                t_meas = float(capture_ts) if capture_ts is not None else now
+                if self.uav_pose_hist:
+                    _, uav_n, uav_e, uav_yaw = min(self.uav_pose_hist, key=lambda p: abs(p[0] - t_meas))
+                else:
+                    uav_n, uav_e, uav_yaw = self.pos_n_m, self.pos_e_m, (self.yaw_deg or 0.0)
+                yr = math.radians(uav_yaw)
+                cy, sy = math.cos(yr), math.sin(yr)
+                rn = uav_n + meas_xy[0] * cy - meas_xy[1] * sy
+                re = uav_e + meas_xy[0] * sy + meas_xy[1] * cy
+                if self.rover_ned_hist and (t_meas - self.rover_ned_hist[-1][0] > 2.0 or t_meas < self.rover_ned_hist[-1][0]):
+                    self.rover_ned_hist.clear()
+                skip_outlier = False
+                if self.rover_ned_hist:
+                    last_t, last_rn, last_re = self.rover_ned_hist[-1]
+                    dt_prev = t_meas - last_t
+                    if dt_prev > 0.0 and math.hypot(rn - last_rn, re - last_re) / max(0.05, dt_prev) > 4.0:
+                        skip_outlier = True
+                if not skip_outlier:
+                    self.rover_ned_hist.append((t_meas, rn, re))
+                ref = None
+                for entry in self.rover_ned_hist:
+                    if t_meas - entry[0] >= 1.5:
+                        ref = entry
+                if ref is None and self.rover_ned_hist and (t_meas - self.rover_ned_hist[0][0]) >= 0.4:
+                    ref = self.rover_ned_hist[0]
+                if ref is not None:
+                    dt_r = max(0.1, (t_meas - ref[0]) * max(0.2, self.sim_time_scale))
+                    lim = self.max_follow_speed_mps
+                    raw_vn = max(-lim, min(lim, (rn - ref[1]) / dt_r))
+                    raw_ve = max(-lim, min(lim, (re - ref[2]) / dt_r))
+                    alpha = 0.08
+                    self.rover_vel_ned = (
+                        (1.0 - alpha) * self.rover_vel_ned[0] + alpha * raw_vn,
+                        (1.0 - alpha) * self.rover_vel_ned[1] + alpha * raw_ve,
+                    )
             self._advance()
 
     def _fresh(self, timestamp, limit=None):
@@ -603,7 +712,7 @@ class Mission:
                     self.requested_gimbal_zoom = self.search_zoom_factor
                 self._transition("ready_to_engage", f"Reached {agl:.1f}m AGL; requesting FC {expected_auto} handover")
                 return
-            climb_budget_s = max(25.0, self.takeoff_alt_m / 0.8 + 10.0)
+            climb_budget_s = max(120.0, self.takeoff_alt_m / 0.4 + 20.0)
             if (self.clock() - self.phase_enter_ts) > climb_budget_s:
                 self._latch_manual("Autonomous takeoff timeout; switching to pilot fallback", request_fallback=True)
                 return
@@ -642,6 +751,13 @@ class Mission:
                 self._transition("aborted", f"Onboard takeover timed out awaiting FC {expected_auto} confirmation")
                 return
             else:
+                if (
+                    self.pending_mode_request is None
+                    and self.mode_request_dispatched
+                    and self.last_mode_dispatch_ts is not None
+                    and (self.clock() - self.last_mode_dispatch_ts) >= 1.2
+                ):
+                    self.pending_mode_request = ("engage", expected_auto)
                 return
 
         if self.phase == "landing_native":
@@ -673,20 +789,24 @@ class Mission:
             return
 
         if self.phase == "following":
+            if gates["rover_qr"]:
+                agl = self._current_agl_m()
+                if agl is None or agl <= 7.5:
+                    if self.control_mode == "flight" and self.allow_auto_landing:
+                        self.align_stable_ticks = 0
+                        self.requested_gimbal_zoom = 1.0
+                        if self.qr_body_frd is None or math.hypot(self.qr_body_frd[0], self.qr_body_frd[1]) <= 1.2:
+                            self.requested_gimbal_pitch_deg = -90.0
+                        self._transition("align", "QR landing pad detected while following rover; aligning over QR to land")
+                    else:
+                        self._transition("landing_review", "Deck QR observed; moving-deck landing remains locked")
+                    return
             if not gates["rover_tag"]:
                 if self.control_owner == "companion_onboard":
                     self._latch_manual("Designated rover marker lost; halting setpoints", request_fallback=True)
                 else:
                     self._transition("aborted", "Designated rover marker lost")
                 return
-            if gates["rover_qr"]:
-                if self.control_mode == "flight" and self.allow_auto_landing:
-                    self.align_stable_ticks = 0
-                    self.requested_gimbal_pitch_deg = -90.0
-                    self.requested_gimbal_zoom = 1.0
-                    self._transition("align", "Deck QR verified; gimbal nadir (-90 deg, 1x calibrated) aligning above deck")
-                else:
-                    self._transition("landing_review", "Deck QR observed; moving-deck landing remains locked")
             return
 
         if self.phase == "landing_review":
@@ -705,6 +825,10 @@ class Mission:
         if self.phase == "align":
             if not gates["rover_qr"]:
                 if (self.clock() - self.phase_enter_ts) < self.camera_timeout:
+                    return
+                agl = self._current_agl_m()
+                if gates["rover_tag"] and agl is not None and agl > 5.0:
+                    self._transition("following", "QR not resolved above 5.0m AGL; continuing AprilTag descent")
                     return
                 self.align_retries += 1
                 if self.align_retries > 2:
@@ -740,8 +864,21 @@ class Mission:
                     self.align_stable_ticks = 0
                     self._transition("align", "Deck QR lost above commit height; halting descent to re-align")
                 return
+            if (
+                self.qr_body_frd is None
+                and self.tag_body_frd is None
+                and self.target_offset is None
+                and agl is not None
+                and agl > self.commit_height_m + 0.35
+                and self.qr is not None
+                and (self.clock() - self.qr) * self.sim_time_scale > 0.8
+            ):
+                self.align_stable_ticks = 0
+                self._transition("align", "Deck markers lost above commit height; halting descent to re-acquire")
+                return
             if self.qr_body_frd is not None:
-                allowed_err = max(0.35, (agl if agl is not None else 2.0) * 0.28)
+                ref_h = max(agl if agl is not None else 2.0, abs(self.qr_body_frd[2]))
+                allowed_err = max(0.60, ref_h * 0.36)
                 lat_err = math.hypot(self.qr_body_frd[0], self.qr_body_frd[1])
                 if lat_err > allowed_err:
                     self.align_stable_ticks = 0
@@ -753,10 +890,26 @@ class Mission:
 
     def _is_aligned(self):
         if self.qr_body_frd is not None:
-            return math.hypot(self.qr_body_frd[0], self.qr_body_frd[1]) <= 0.30
+            pos_ok = math.hypot(self.qr_body_frd[0], self.qr_body_frd[1]) <= 0.35
+            vel_ok = math.hypot(self.qr_vel_frd[0], self.qr_vel_frd[1]) <= 0.45
+            return pos_ok and vel_ok
         if self.target_offset is not None:
             return math.hypot(self.target_offset[0], self.target_offset[1]) <= 0.15
         return False
+
+    def _rover_ff_frd(self, scale=0.85):
+        """Project estimated world-NED rover velocity into body FRD, bounded to follow limit."""
+        if not self._fresh(self.position_ts, 2.0):
+            return 0.0, 0.0
+        lim = self.max_follow_speed_mps
+        yaw_rad = math.radians(self.yaw_deg or 0.0)
+        vn, ve = self.rover_vel_ned
+        bf = vn * math.cos(yaw_rad) + ve * math.sin(yaw_rad)
+        br = -vn * math.sin(yaw_rad) + ve * math.cos(yaw_rad)
+        return (
+            round(max(-lim, min(lim, bf * scale)), 3),
+            round(max(-lim, min(lim, br * scale)), 3),
+        )
 
     def _compute_xy_velocity(self, body_frd, gain=0.8, use_feedforward=False, ff_source="tag", use_pid=True):
         if body_frd is not None:
@@ -765,18 +918,14 @@ class Mission:
             else:
                 rel_x, rel_y = (self.qr_vel_frd[0], self.qr_vel_frd[1]) if ff_source == "qr" else (self.rover_vel_frd[0], self.rover_vel_frd[1])
                 if self._fresh(self.position_ts, 2.0):
-                    yaw_rad = math.radians(self.yaw_deg or 0.0)
-                    uav_f = self.vel_n_mps * math.cos(yaw_rad) + self.vel_e_mps * math.sin(yaw_rad)
-                    uav_r = -self.vel_n_mps * math.sin(yaw_rad) + self.vel_e_mps * math.cos(yaw_rad)
-                    ff_x = max(-self.max_follow_speed_mps, min(self.max_follow_speed_mps, (uav_f + rel_x) * 0.85))
-                    ff_y = max(-self.max_follow_speed_mps, min(self.max_follow_speed_mps, (uav_r + rel_y) * 0.85))
+                    ff_x, ff_y = self._rover_ff_frd(0.85)
                 else:
                     ff_x, ff_y = rel_x * 0.65, rel_y * 0.65
             if use_pid:
                 return self.xy_pid.step(
                     float(body_frd[0]),
                     float(body_frd[1]),
-                    self.clock(),
+                    self._phys_now(),
                     ff_vx=ff_x,
                     ff_vy=ff_y,
                     engaged=(self.control_owner == "companion_onboard"),
@@ -849,6 +998,13 @@ class Mission:
             if self.phase == "following":
                 if not gates["rover_tag"]:
                     return None
+                if self.tag_body_frd is not None:
+                    tf, _, td = self.tag_body_frd
+                    if td > 0.5:
+                        desired_pitch = -90.0 if tf <= 0.1 else -math.degrees(math.atan2(td, tf))
+                        desired_pitch = max(-90.0, min(-45.0, round(desired_pitch, 1)))
+                        if abs(desired_pitch - self.gimbal_pitch_deg) >= 4.0:
+                            self.requested_gimbal_pitch_deg = desired_pitch
                 vx, vy = self._compute_xy_velocity(self.tag_body_frd, use_feedforward=True)
                 agl = self._current_agl_m()
                 if agl is not None and agl < self.min_follow_alt_m:
@@ -873,15 +1029,71 @@ class Mission:
                         vz = 0.0
                 return (vx, vy, vz, 0.0)
             if self.phase == "align":
-                if not gates["rover_qr"]:
-                    return (0.0, 0.0, 0.0, 0.0)
-                vx, vy = self._compute_xy_velocity(self.qr_body_frd, gain=0.6, use_feedforward=True, ff_source="qr")
-                return (vx, vy, 0.0, 0.0)
+                if self.qr_body_frd is not None:
+                    qf, qr_r, qd = self.qr_body_frd
+                    lat_err = math.hypot(qf, qr_r)
+                    if lat_err <= 1.2:
+                        desired_pitch = -90.0
+                    elif qd > 0.5:
+                        desired_pitch = max(-90.0, min(-45.0, round(-math.degrees(math.atan2(qd, max(0.1, qf))), 1)))
+                    else:
+                        desired_pitch = -90.0
+                    if abs(desired_pitch - self.gimbal_pitch_deg) >= 4.0:
+                        self.requested_gimbal_pitch_deg = desired_pitch
+                    vx, vy = self._compute_xy_velocity(self.qr_body_frd, gain=0.6, use_feedforward=True, ff_source="qr")
+                    return (vx, vy, 0.0, 0.0)
+                if self.tag_body_frd is not None and self.active_tag_id not in (None, 0):
+                    off = self.qr_tag_offsets.get(self.active_tag_id, (0.0, 0.0))
+                    est_qr = (
+                        self.tag_body_frd[0] + off[0],
+                        self.tag_body_frd[1] + off[1],
+                        self.tag_body_frd[2],
+                    )
+                    vx, vy = self._compute_xy_velocity(est_qr, gain=0.6, use_feedforward=True, ff_source="tag")
+                    agl = self._current_agl_m()
+                    vz = -0.3 if (agl is not None and agl < 2.2) else 0.0
+                    return (vx, vy, vz, 0.0)
+                if gates["rover_qr"] and self.target_offset is not None:
+                    vx, vy = self._compute_xy_velocity(None, gain=0.6, use_feedforward=False)
+                    return (vx, vy, 0.0, 0.0)
+                vx, vy = self._rover_ff_frd(0.7)
+                agl = self._current_agl_m()
+                if self.qr is not None and (self.clock() - self.qr) > 1.5 and self.gimbal_pitch_deg < -65.0:
+                    self.requested_gimbal_pitch_deg = -60.0
+                vz = -0.45 if (agl is not None and agl < 6.0) else 0.0
+                return (vx, vy, vz, 0.0)
             if self.phase == "descend":
                 if not gates["rover_qr"]:
                     return (0.0, 0.0, 0.0, 0.0)
-                vx, vy = self._compute_xy_velocity(self.qr_body_frd, gain=0.6, use_feedforward=True, ff_source="qr")
-                return (vx, vy, round(self.max_descent_speed_mps, 3), 0.0)
+                if self.qr_body_frd is not None:
+                    vx, vy = self._compute_xy_velocity(self.qr_body_frd, gain=0.6, use_feedforward=True, ff_source="qr")
+                    agl = self._current_agl_m()
+                    ref_h = max(agl if agl is not None else 2.0, abs(self.qr_body_frd[2]))
+                    lat_err = math.hypot(self.qr_body_frd[0], self.qr_body_frd[1])
+                    vz_zero_err = max(0.55, min(0.95, ref_h * 0.28))
+                    if lat_err <= 0.25:
+                        vz_scale = 1.0
+                    elif lat_err >= vz_zero_err:
+                        vz_scale = 0.0
+                    else:
+                        vz_scale = (vz_zero_err - lat_err) / max(0.05, vz_zero_err - 0.25)
+                    return (vx, vy, round(self.max_descent_speed_mps * vz_scale, 3), 0.0)
+                if self.tag_body_frd is not None and self.active_tag_id not in (None, 0):
+                    off = self.qr_tag_offsets.get(self.active_tag_id, (0.0, 0.0))
+                    est_qr = (
+                        self.tag_body_frd[0] + off[0],
+                        self.tag_body_frd[1] + off[1],
+                        self.tag_body_frd[2],
+                    )
+                    vx, vy = self._compute_xy_velocity(est_qr, gain=0.6, use_feedforward=True, ff_source="tag")
+                    agl = self._current_agl_m()
+                    vz = round(self.max_descent_speed_mps * 0.6, 3) if (agl is not None and agl <= 1.2 and math.hypot(est_qr[0], est_qr[1]) <= 0.35) else 0.0
+                    return (vx, vy, vz, 0.0)
+                if self.target_offset is not None:
+                    vx, vy = self._compute_xy_velocity(None, gain=0.6, use_feedforward=False)
+                    return (vx, vy, round(self.max_descent_speed_mps, 3), 0.0)
+                vx, vy = self._rover_ff_frd(0.75)
+                return (vx, vy, 0.0, 0.0)
             return None
 
     def action(self, action):
@@ -997,11 +1209,28 @@ class Mission:
                     vz = -0.3 if (agl is not None and agl < self.min_follow_alt_m) else 0.0
                     sp = {"vx": vx, "vy": vy, "vz": vz, "active": True}
                 elif self.phase == "align" and gates["rover_qr"]:
-                    vx, vy = self._compute_xy_velocity(self.qr_body_frd, gain=0.6, use_feedforward=True, ff_source="qr", use_pid=False)
+                    if self.qr_body_frd is not None:
+                        vx, vy = self._compute_xy_velocity(self.qr_body_frd, gain=0.6, use_feedforward=True, ff_source="qr", use_pid=False)
+                    elif self.tag_body_frd is not None:
+                        off = self.qr_tag_offsets.get(self.active_tag_id, (0.0, 0.0))
+                        est_qr = (self.tag_body_frd[0] + off[0], self.tag_body_frd[1] + off[1], self.tag_body_frd[2])
+                        vx, vy = self._compute_xy_velocity(est_qr, gain=0.6, use_feedforward=True, ff_source="tag", use_pid=False)
+                    else:
+                        vx, vy = self._compute_xy_velocity(None, gain=0.6, use_feedforward=False, use_pid=False)
                     sp = {"vx": vx, "vy": vy, "vz": 0.0, "active": True}
                 elif self.phase == "descend" and gates["rover_qr"]:
-                    vx, vy = self._compute_xy_velocity(self.qr_body_frd, gain=0.6, use_feedforward=True, ff_source="qr", use_pid=False)
-                    sp = {"vx": vx, "vy": vy, "vz": round(self.max_descent_speed_mps, 3), "active": True}
+                    if self.qr_body_frd is not None:
+                        vx, vy = self._compute_xy_velocity(self.qr_body_frd, gain=0.6, use_feedforward=True, ff_source="qr", use_pid=False)
+                        vz = round(self.max_descent_speed_mps, 3)
+                    elif self.tag_body_frd is not None:
+                        off = self.qr_tag_offsets.get(self.active_tag_id, (0.0, 0.0))
+                        est_qr = (self.tag_body_frd[0] + off[0], self.tag_body_frd[1] + off[1], self.tag_body_frd[2])
+                        vx, vy = self._compute_xy_velocity(est_qr, gain=0.6, use_feedforward=True, ff_source="tag", use_pid=False)
+                        vz = 0.0
+                    else:
+                        vx, vy = self._compute_xy_velocity(None, gain=0.6, use_feedforward=False, use_pid=False)
+                        vz = round(self.max_descent_speed_mps, 3)
+                    sp = {"vx": vx, "vy": vy, "vz": vz, "active": True}
                 else:
                     active = self.phase == "ready_to_engage" or self.control_owner == "companion_onboard"
                     sp = {"vx": 0.0, "vy": 0.0, "vz": 0.0, "active": active}
