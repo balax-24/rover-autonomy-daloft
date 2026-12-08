@@ -69,7 +69,7 @@ python server.py --stack px4 --config config.local.json --bind 0.0.0.0 --port 80
 
 ## Contributors & Maintainers
 
-- **Balaharish S** ([@balax-24](https://github.com/balax-24)) — Author & Lead UAV Autonomy Developer (Daloft Aerospace).
+- **Balaharish S** ([@balax-24](https://github.com/balax-24)) — UAV Intern (Daloft Aerospace).
 
 ### Suggested GitHub "About" Sidebar Metadata
 - **Description:** `Autonomous PX4/ArduPilot Raspberry Pi 5 companion stack for high-altitude (20-70m+) GPS-denied flight, AprilTag moving-rover tracking, cone-guarded QR descent, and fail-safe takeover.`
