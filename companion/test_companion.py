@@ -720,8 +720,7 @@ class TakeoverTests(unittest.TestCase):
     def test_dual_camera_siyi_and_imx219_csi_fixed_mount(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        import cv2
-        import numpy as np
+        from unittest.mock import patch
         from inputs import parse_csi_source, rotate_frame_if_needed
         from server import live_settings
         from siyi_gimbal import FixedMountGimbal, SiyiGimbalClient, make_gimbal_client
@@ -743,12 +742,20 @@ class TakeoverTests(unittest.TestCase):
         siyi = make_gimbal_client({"siyi_host": "192.168.144.25", "siyi_port": 37260})
         self.assertIsInstance(siyi, SiyiGimbalClient)
 
-        # Frame rotation helper for rotated IMX219 PCB mounting
-        img = np.zeros((4, 6, 3), dtype=np.uint8)
-        self.assertEqual(rotate_frame_if_needed(img, 0, cv2).shape, (4, 6, 3))
-        self.assertEqual(rotate_frame_if_needed(img, 90, cv2).shape, (6, 4, 3))
-        self.assertEqual(rotate_frame_if_needed(img, 180, cv2).shape, (4, 6, 3))
-        self.assertEqual(rotate_frame_if_needed(img, 270, cv2).shape, (6, 4, 3))
+        # Frame rotation helper works for 0/90/180/270 deg even without OpenCV on CI runners
+        class _FakeCv2:
+            ROTATE_90_CLOCKWISE = 0
+            ROTATE_180 = 1
+            ROTATE_90_COUNTERCLOCKWISE = 2
+
+            @staticmethod
+            def rotate(frame, code):
+                return (frame, code)
+
+        self.assertEqual(rotate_frame_if_needed("img", 0, _FakeCv2), "img")
+        self.assertEqual(rotate_frame_if_needed("img", 90, _FakeCv2), ("img", 0))
+        self.assertEqual(rotate_frame_if_needed("img", 180, _FakeCv2), ("img", 1))
+        self.assertEqual(rotate_frame_if_needed("img", 270, _FakeCv2), ("img", 2))
 
         # live_settings accepts csi:0 config cleanly
         with TemporaryDirectory() as tmp:
@@ -763,7 +770,8 @@ class TakeoverTests(unittest.TestCase):
                 "tag_id": 0,
                 "qr_payload": "DALOFT-ROVER-DECK",
             }), encoding="utf-8")
-            loaded = live_settings(cfg_path)
+            with patch("importlib.util.find_spec", return_value=object()):
+                loaded = live_settings(cfg_path)
             self.assertEqual(loaded["camera"], "csi:0")
 
 
