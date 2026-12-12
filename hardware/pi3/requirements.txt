@@ -1,0 +1,5 @@
+# Lightweight Raspberry Pi 3B / 3B+ dependencies (1 GB RAM)
+# NOTE: Install OpenCV via apt (python3-opencv) in setup_pi3.sh to avoid OOM compiling from source.
+# Do NOT install ultralytics/PyTorch on Pi 3.
+pymavlink>=2.4.41
+pyserial>=3.5

@@ -1,0 +1,16 @@
+[Unit]
+Description=Daloft Autonomous UAV Companion (Raspberry Pi 5)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/rover-autonomy-daloft
+Environment=DALOFT_TOKEN=daloft_aero
+ExecStart=/bin/bash /home/pi/rover-autonomy-daloft/hardware/pi5/start_pi5.sh gnss px4 8080
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

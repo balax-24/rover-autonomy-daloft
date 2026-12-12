@@ -1,0 +1,4 @@
+pymavlink>=2.4.41
+pyserial>=3.5
+opencv-python-headless>=4.8.0
+pupil-apriltags>=1.0.4
