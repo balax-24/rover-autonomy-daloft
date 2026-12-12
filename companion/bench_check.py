@@ -9,9 +9,10 @@ from pathlib import Path
 import time
 
 from blackbox import read_pi_health
+from inputs import open_camera_capture, rotate_frame_if_needed
 from mission import Mission
 from pose_estimator import MarkerPoseEstimator
-from siyi_gimbal import SiyiGimbalClient
+from siyi_gimbal import make_gimbal_client
 
 
 def audit_config(settings: dict) -> tuple[list[str], list[str]]:
@@ -44,8 +45,9 @@ def audit_config(settings: dict) -> tuple[list[str], list[str]]:
 def probe_camera_signs(settings: dict, seconds: float = 8.0) -> bool:
     import cv2
 
-    cam = str(settings.get("camera", "0"))
-    cap = cv2.VideoCapture(int(cam) if cam.isdigit() else cam)
+    cam = str(settings.get("camera", "0")).strip()
+    rotate_deg = int(settings.get("camera_rotate_deg", 0))
+    cap = open_camera_capture(cam, settings, cv2)
     if not cap.isOpened():
         print(f"[FAIL] Could not open camera source: {cam}")
         return False
@@ -74,15 +76,18 @@ def probe_camera_signs(settings: dict, seconds: float = 8.0) -> bool:
             ok, frame = cap.read()
             if not ok or frame is None:
                 continue
+            if rotate_deg:
+                frame = rotate_frame_if_needed(frame, rotate_deg, cv2)
             est = pose_est.detect_and_estimate(
-                frame, detector, qr, settings["tag_id"], settings["qr_payload"], gimbal_pitch_deg=pitch,
+                frame, detector, qr, settings["tag_id"], settings["qr_payload"],
+                gimbal_pitch_deg=pitch, allow_standalone_qr=True,
             )
-            if est["tag_ok"]:
+            if est["tag_ok"] or est["qr_ok"]:
                 seen = True
-                frd = est["tag_body_frd"]
                 print(
                     f"  TAG #{est['active_tag_id']} margin={est['decision_margin']} "
-                    f"FRD={frd} QR={est['qr_ok']} [{est['detector_backend']}]"
+                    f"TAG_FRD={est['tag_body_frd']} QR={est['qr_ok']} QR_FRD={est['qr_body_frd']} "
+                    f"[{est['detector_backend']}]"
                 )
             time.sleep(0.15)
     finally:
@@ -164,9 +169,9 @@ def main():
         return
 
     if args.probe_gimbal:
-        g = SiyiGimbalClient(host=settings.get("siyi_host", "192.168.144.25"), port=int(settings.get("siyi_port", 37260)))
+        g = make_gimbal_client(settings)
         ok, pitch, yaw, _ = g.poll_and_command(timeout_s=0.3)
-        print(f"[GIMBAL] connected={ok} pitch={pitch} deg yaw={yaw} deg")
+        print(f"[GIMBAL] type={settings.get('gimbal_type', 'siyi')} connected={ok} pitch={pitch} deg yaw={yaw} deg")
 
     if args.camera_sign_check:
         if not probe_camera_signs(settings):

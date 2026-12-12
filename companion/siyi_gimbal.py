@@ -116,3 +116,40 @@ class SiyiGimbalClient:
             if self.last_rx_ts is not None and (monotonic() - self.last_rx_ts) > 2.5:
                 self.connected = False
             return self.connected, self.pitch_deg, self.roll_deg, self.yaw_deg
+
+
+class FixedMountGimbal:
+    """Zero-network gimbal stub for fixed-mount cameras (e.g. Waveshare IMX219-83 CSI)."""
+
+    def __init__(self, default_pitch_deg: float = -90.0):
+        self.default_pitch_deg = float(default_pitch_deg)
+        self.pitch_deg = float(default_pitch_deg)
+        self.roll_deg = 0.0
+        self.yaw_deg = 0.0
+        self.connected = True
+        self.zoom_level = 1.0
+
+    def request_center(self) -> None:
+        pass
+
+    def request_pitch(self, pitch_deg: float, yaw_deg: float = 0.0) -> None:
+        pass
+
+    def request_zoom(self, zoom_factor: float) -> None:
+        pass
+
+    def poll_and_command(self, timeout_s: float = 0.05) -> tuple:
+        return True, self.pitch_deg, self.roll_deg, self.yaw_deg
+
+
+def make_gimbal_client(settings: dict):
+    """Instantiate SIYI A8 Mini UDP gimbal or FixedMountGimbal from config settings."""
+    gtype = str(settings.get("gimbal_type", "siyi")).strip().lower()
+    pitch = float(settings.get("default_gimbal_pitch_deg", -90.0 if gtype in ("fixed", "none", "static") else -45.0))
+    if gtype in ("fixed", "none", "static"):
+        return FixedMountGimbal(default_pitch_deg=pitch)
+    return SiyiGimbalClient(
+        host=settings.get("siyi_host", "192.168.144.25"),
+        port=int(settings.get("siyi_port", 37260)),
+        default_pitch_deg=pitch,
+    )

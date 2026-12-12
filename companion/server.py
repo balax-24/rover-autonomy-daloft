@@ -163,9 +163,17 @@ def live_settings(path):
         raise ValueError("Supply a nonblank qr_payload")
     if any(importlib.util.find_spec(name) is None for name in ("pymavlink", "serial", "cv2")):
         raise ValueError("Install requirements.txt (pymavlink, pyserial, opencv-python) for live hardware")
-    cam_src = (os.environ.get("DALOFT_RTSP_URL") or settings.get("camera") or "").strip()
-    if not (cam_src.lower().startswith("rtsp://") or cam_src.isdigit()):
-        raise ValueError("Set DALOFT_RTSP_URL or config 'camera' to an rtsp:// URI or camera index (e.g. 0)")
+    cam_src = (os.environ.get("DALOFT_RTSP_URL") or os.environ.get("DALOFT_CAMERA_SOURCE") or settings.get("camera") or "").strip()
+    low_cam = cam_src.lower()
+    valid_cam = (
+        low_cam.startswith("rtsp://")
+        or cam_src.isdigit()
+        or cam_src.startswith("/dev/video")
+        or (low_cam.startswith("csi:") and low_cam[4:].strip().isdigit())
+        or (low_cam.startswith("picamera2:") and low_cam[10:].strip().isdigit())
+    )
+    if not valid_cam:
+        raise ValueError("Set camera to rtsp://..., csi:0, picamera2:0, /dev/video0, or numeric camera index")
     return settings
 
 
@@ -240,7 +248,7 @@ def main():
             allow_auto_takeoff=settings.get("allow_auto_takeoff", False),
             allow_auto_landing=settings.get("allow_auto_landing", False),
         )
-        cam_src = (os.environ.get("DALOFT_RTSP_URL") or settings.get("camera") or "").strip()
+        cam_src = (os.environ.get("DALOFT_RTSP_URL") or os.environ.get("DALOFT_CAMERA_SOURCE") or settings.get("camera") or "").strip()
         mission.set_link_info(telemetry_endpoint=settings["telemetry"], camera_source=cam_src)
         ext_bridge = None
         workers = [(camera_loop, (mission, settings))]

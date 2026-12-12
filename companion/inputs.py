@@ -9,7 +9,7 @@ from time import monotonic
 
 from navigation import send_mavlink_odometry
 from pose_estimator import MarkerPoseEstimator
-from siyi_gimbal import SiyiGimbalClient
+from siyi_gimbal import SiyiGimbalClient, make_gimbal_client
 
 LOG = logging.getLogger(__name__)
 AUTOPILOTS = {3: "ardupilot", 12: "px4"}
@@ -392,6 +392,148 @@ class LatestFrameGrabber:
             return self.ok, self.frame, (self.seq if self.seq != last_seq else last_seq), self.frame_ts
 
 
+class PiCamera2Capture:
+    """OpenCV VideoCapture-compatible wrapper for Raspberry Pi CSI-2 cameras (e.g. Waveshare IMX219-83)."""
+
+    def __init__(self, camera_num: int = 0, width: int = 640, height: int = 480, fps: int = 15):
+        self.camera_num = int(camera_num)
+        self.width = int(width)
+        self.height = int(height)
+        self.fps = max(1, int(fps))
+        self._opened = False
+        self._picam = None
+        self._fallback_cap = None
+        self._open()
+
+    def _open(self):
+        # 1. Primary path on Raspberry Pi OS (Bullseye/Bookworm): Picamera2 (libcamera)
+        try:
+            from picamera2 import Picamera2
+
+            picam = Picamera2(camera_num=self.camera_num)
+            frame_us = int(round(1_000_000 / self.fps))
+            cfg = picam.create_video_configuration(
+                main={"size": (self.width, self.height), "format": "RGB888"},
+                controls={"FrameDurationLimits": (frame_us, frame_us)},
+                buffer_count=2,
+            )
+            picam.configure(cfg)
+            picam.start()
+            self._picam = picam
+            self._opened = True
+            return
+        except Exception as err:
+            LOG.warning("Picamera2 unavailable for CSI camera %d (%s); trying GStreamer libcamerasrc", self.camera_num, err)
+
+        # 2. Fallback: OpenCV GStreamer libcamerasrc pipeline
+        try:
+            import cv2
+
+            pipe = (
+                f"libcamerasrc camera-name={self.camera_num} ! "
+                f"video/x-raw,width={self.width},height={self.height},framerate={self.fps}/1,format=RGB ! "
+                "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 max-buffers=1 sync=false"
+            )
+            cap = cv2.VideoCapture(pipe, cv2.CAP_GSTREAMER)
+            if not cap.isOpened():
+                # Retry without camera-name filter for single-CSI boards (Pi 3)
+                pipe = (
+                    f"libcamerasrc ! video/x-raw,width={self.width},height={self.height},framerate={self.fps}/1,format=RGB ! "
+                    "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 max-buffers=1 sync=false"
+                )
+                cap = cv2.VideoCapture(pipe, cv2.CAP_GSTREAMER)
+            if cap.isOpened():
+                self._fallback_cap = cap
+                self._opened = True
+                return
+            cap.release()
+        except Exception:
+            pass
+
+    def isOpened(self) -> bool:
+        return self._opened
+
+    def read(self):
+        if not self._opened:
+            return False, None
+        if self._picam is not None:
+            try:
+                frame = self._picam.capture_array("main")
+                return (frame is not None), frame
+            except Exception:
+                return False, None
+        if self._fallback_cap is not None:
+            return self._fallback_cap.read()
+        return False, None
+
+    def release(self):
+        self._opened = False
+        if self._picam is not None:
+            try:
+                self._picam.stop()
+                self._picam.close()
+            except Exception:
+                pass
+            self._picam = None
+        if self._fallback_cap is not None:
+            try:
+                self._fallback_cap.release()
+            except Exception:
+                pass
+            self._fallback_cap = None
+
+
+def parse_csi_source(source_val: str):
+    """Return CSI camera index if source_val is 'csi:<n>' or 'picamera2:<n>', else None."""
+    low = str(source_val).strip().lower()
+    for prefix in ("csi:", "picamera2:"):
+        if low.startswith(prefix):
+            idx_str = low[len(prefix):].strip()
+            if idx_str.isdigit():
+                return int(idx_str)
+    return None
+
+
+def rotate_frame_if_needed(frame, rotate_deg: int, cv2_mod):
+    """Rotate frame by 0/90/180/270 deg clockwise when camera PCB is mounted rotated."""
+    deg = int(rotate_deg) % 360
+    if deg == 90:
+        return cv2_mod.rotate(frame, cv2_mod.ROTATE_90_CLOCKWISE)
+    if deg == 180:
+        return cv2_mod.rotate(frame, cv2_mod.ROTATE_180)
+    if deg == 270:
+        return cv2_mod.rotate(frame, cv2_mod.ROTATE_90_COUNTERCLOCKWISE)
+    return frame
+
+
+def open_camera_capture(source_val: str, settings: dict, cv2_mod):
+    """Open RTSP (SIYI A8 Mini), CSI-2 (Waveshare IMX219-83 via Picamera2), or USB V4L2 camera."""
+    csi_idx = parse_csi_source(source_val)
+    if csi_idx is not None:
+        return PiCamera2Capture(
+            camera_num=csi_idx,
+            width=int(settings.get("camera_width", 640)),
+            height=int(settings.get("camera_height", 480)),
+            fps=int(settings.get("camera_fps", 15)),
+        )
+    if source_val.isdigit() or source_val.startswith("/dev/video"):
+        cap = cv2_mod.VideoCapture(int(source_val) if source_val.isdigit() else source_val)
+        if settings.get("camera_width"):
+            cap.set(cv2_mod.CAP_PROP_FRAME_WIDTH, int(settings["camera_width"]))
+        if settings.get("camera_height"):
+            cap.set(cv2_mod.CAP_PROP_FRAME_HEIGHT, int(settings["camera_height"]))
+        if settings.get("camera_fps"):
+            cap.set(cv2_mod.CAP_PROP_FPS, int(settings["camera_fps"]))
+        cap.set(cv2_mod.CAP_PROP_BUFFERSIZE, 1)
+        return cap
+    params = [cv2_mod.CAP_PROP_OPEN_TIMEOUT_MSEC, 2000, cv2_mod.CAP_PROP_READ_TIMEOUT_MSEC, 1000]
+    if source_val.lower().startswith("rtsp://"):
+        os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;0|reorder_queue_size;0")
+    cap = cv2_mod.VideoCapture(source_val, cv2_mod.CAP_FFMPEG, params)
+    cap.set(cv2_mod.CAP_PROP_BUFFERSIZE, 1)
+    return cap
+
+
 def _make_outdoor_aruco_detector(cv2_mod, dictionary):
     det_params = cv2_mod.aruco.DetectorParameters()
     det_params.cornerRefinementMethod = cv2_mod.aruco.CORNER_REFINE_SUBPIX
@@ -407,15 +549,11 @@ def camera_loop(mission, settings, stop):
     dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, settings["tag_family"]))
     tag_detector = _make_outdoor_aruco_detector(cv2, dictionary)
     qr_decoder = cv2.QRCodeDetector()
-    params = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 2000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 1000]
-    source_val = (os.environ.get("DALOFT_RTSP_URL") or settings.get("camera") or "").strip()
+    source_val = (os.environ.get("DALOFT_RTSP_URL") or os.environ.get("DALOFT_CAMERA_SOURCE") or settings.get("camera") or "").strip()
     cam_timeout = float(settings.get("camera_timeout_s", 1.5))
+    rotate_deg = int(settings.get("camera_rotate_deg", 0))
 
-    gimbal = SiyiGimbalClient(
-        host=settings.get("siyi_host", "192.168.144.25"),
-        port=int(settings.get("siyi_port", 37260)),
-        default_pitch_deg=float(settings.get("default_gimbal_pitch_deg", -45.0)),
-    )
+    gimbal = make_gimbal_client(settings)
     inner_id = settings.get("inner_tag_id")
     inner_mm = settings.get("inner_tag_edge_mm")
     pose_est = MarkerPoseEstimator(
@@ -436,13 +574,7 @@ def camera_loop(mission, settings, stop):
                 mission.set_camera_error("No camera source configured (set config 'camera' or DALOFT_RTSP_URL)")
                 stop.wait(2.0)
                 continue
-            if source_val.isdigit():
-                capture = cv2.VideoCapture(int(source_val))
-            else:
-                if source_val.lower().startswith("rtsp://"):
-                    os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;0|reorder_queue_size;0")
-                capture = cv2.VideoCapture(source_val, cv2.CAP_FFMPEG, params)
-                capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            capture = open_camera_capture(source_val, settings, cv2)
 
             if not capture.isOpened():
                 mission.set_camera_error(f"Camera stream offline: {source_val}")
@@ -468,6 +600,8 @@ def camera_loop(mission, settings, stop):
                     stop.wait(0.01)
                     continue
                 last_seq = seq
+                if rotate_deg:
+                    frame = rotate_frame_if_needed(frame, rotate_deg, cv2)
 
                 now = monotonic()
                 dt = max(1e-3, now - last_frame_ts)

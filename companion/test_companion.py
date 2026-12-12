@@ -717,6 +717,55 @@ class TakeoverTests(unittest.TestCase):
         aw_pid.step(0.2, 0.0, now_s=0.1, engaged=False)  # disengaged -> integrator stays 0
         self.assertEqual(aw_pid._int_x, 0.0)
 
+    def test_dual_camera_siyi_and_imx219_csi_fixed_mount(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import cv2
+        import numpy as np
+        from inputs import parse_csi_source, rotate_frame_if_needed
+        from server import live_settings
+        from siyi_gimbal import FixedMountGimbal, SiyiGimbalClient, make_gimbal_client
+
+        # CSI source parser accepts Waveshare IMX219-83 CSI/picamera2 URIs and ignores RTSP/USB
+        self.assertEqual(parse_csi_source("csi:0"), 0)
+        self.assertEqual(parse_csi_source("picamera2:1"), 1)
+        self.assertIsNone(parse_csi_source("rtsp://192.168.144.25:8554/main.264"))
+        self.assertIsNone(parse_csi_source("0"))
+
+        # Gimbal factory selects FixedMountGimbal for IMX219-83 and SiyiGimbalClient for SIYI A8 Mini
+        fixed = make_gimbal_client({"gimbal_type": "fixed", "default_gimbal_pitch_deg": -90.0})
+        self.assertIsInstance(fixed, FixedMountGimbal)
+        fixed.request_pitch(-45.0)
+        fixed.request_zoom(3.0)
+        self.assertEqual(fixed.poll_and_command(), (True, -90.0, 0.0, 0.0))
+        self.assertEqual(fixed.zoom_level, 1.0)
+
+        siyi = make_gimbal_client({"siyi_host": "192.168.144.25", "siyi_port": 37260})
+        self.assertIsInstance(siyi, SiyiGimbalClient)
+
+        # Frame rotation helper for rotated IMX219 PCB mounting
+        img = np.zeros((4, 6, 3), dtype=np.uint8)
+        self.assertEqual(rotate_frame_if_needed(img, 0, cv2).shape, (4, 6, 3))
+        self.assertEqual(rotate_frame_if_needed(img, 90, cv2).shape, (6, 4, 3))
+        self.assertEqual(rotate_frame_if_needed(img, 180, cv2).shape, (4, 6, 3))
+        self.assertEqual(rotate_frame_if_needed(img, 270, cv2).shape, (6, 4, 3))
+
+        # live_settings accepts csi:0 config cleanly
+        with TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "imx219.json"
+            cfg_path.write_text(json.dumps({
+                "telemetry": "/dev/serial0",
+                "baud": 921600,
+                "system_id": 1,
+                "camera": "csi:0",
+                "gimbal_type": "fixed",
+                "tag_family": "DICT_APRILTAG_36h11",
+                "tag_id": 0,
+                "qr_payload": "DALOFT-ROVER-DECK",
+            }), encoding="utf-8")
+            loaded = live_settings(cfg_path)
+            self.assertEqual(loaded["camera"], "csi:0")
+
 
 if __name__ == "__main__":
     unittest.main()
