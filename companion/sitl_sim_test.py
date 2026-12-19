@@ -131,6 +131,7 @@ class SimUAVAndRover:
             x_n=self.uav_pos[0], y_e=self.uav_pos[1],
         )
         mission.update_rangefinder(self.agl)
+        mission.update_ground_amsl(488.0)
         mission.update_rc(rssi=255, chancount=8)
         mission.update_landed_state(self.landed_state)
         mission.update_gimbal(True, self.gimbal_pitch, self.gimbal_zoom)
@@ -337,6 +338,38 @@ class ClosedLoopSitlTests(unittest.TestCase):
         plant.armed = False
         plant.step(mission, dt=0.05)  # deliver FC disarm heartbeat
         self.assertTrue(mission.action("reset_latch")[0])
+
+    def test_sim07_tag_loss_holds_and_reacquires_then_hands_back(self):
+        clock = SimClock(7000.0)
+        plant = SimUAVAndRover(stack="px4", start_alt=10.0, rover_pos=(2.0, 1.0), rover_vel=(0.4, 0.0), clock=clock)
+        plant.armed = True
+        plant.landed_state = 2
+        mission = Mission("live", "px4", clock=clock, control_mode="flight", camera_timeout=1.5, reacquire_timeout_s=6.0)
+        plant.step(mission)
+        self.assertTrue(mission.action("engage")[0])
+        for _ in range(20):
+            snap = plant.step(mission, dt=0.05)
+        self.assertEqual(snap["phase"], "following")
+
+        # rover hidden for 2.5 s: companion holds (zero setpoint) instead of latching out
+        for _ in range(50):
+            snap = plant.step(mission, dt=0.05, inject_lat_offset=(200.0, 0.0))
+        self.assertEqual(snap["phase"], "searching")
+        self.assertFalse(snap["authority_latched_out"])
+        self.assertEqual(mission.fresh_setpoint(), (0.0, 0.0, 0.0, 0.0))
+
+        # rover back in view: follow resumes
+        for _ in range(10):
+            snap = plant.step(mission, dt=0.05)
+        self.assertEqual(snap["phase"], "following")
+
+        # rover gone for good: after the re-acquire window the pilot gets control back
+        for _ in range(200):
+            snap = plant.step(mission, dt=0.05, inject_lat_offset=(200.0, 0.0))
+            if snap["phase"] == "manual_takeover":
+                break
+        self.assertEqual(snap["phase"], "manual_takeover")
+        self.assertTrue(snap["authority_latched_out"])
 
     def test_sim06_cam_to_body_frd_geometry_invariant_across_pitches(self):
         # Pitch -90 (nadir): top of image (-ty) = +forward, center depth (+tz) = +down, right (+tx) = +right

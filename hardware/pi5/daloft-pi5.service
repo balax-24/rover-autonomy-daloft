@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=simple
 User=pi
 WorkingDirectory=/home/pi/rover-autonomy-daloft
-Environment=DALOFT_TOKEN=daloft_aero
+Environment=DALOFT_TOKEN=CHANGE_ME_BEFORE_FLIGHT
 ExecStart=/bin/bash /home/pi/rover-autonomy-daloft/hardware/pi5/start_pi5.sh gnss px4 8080
 Restart=on-failure
 RestartSec=3

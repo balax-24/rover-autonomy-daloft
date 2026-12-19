@@ -189,7 +189,7 @@ echo "[launch_all] Starting Daloft Companion GCS on http://127.0.0.1:$GCS_PORT (
 export MAVLINK20=1
 export OMP_NUM_THREADS=2
 export OPENCV_FFMPEG_CAPTURE_OPTIONS="rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;0|reorder_queue_size;0"
-"$VENV_PY" -u "$REPO_ROOT/companion/server.py" \
+DALOFT_SIM=1 "$VENV_PY" -u "$REPO_ROOT/companion/server.py" \
   --stack px4 \
   --source live \
   --control-mode flight \

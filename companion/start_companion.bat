@@ -66,13 +66,13 @@ goto :menu
 if /I "%MODE%"=="px4" (
   echo === Starting Daloft GCS [PX4 LIVE] at http://127.0.0.1:8080 ^(pass: daloft_aero^) ===
   start "" "http://127.0.0.1:8080"
-  python server.py --source live --stack px4 --control-mode flight --config config.local.json --bind 0.0.0.0 --port 8080
+  python server.py --source live --stack px4 --control-mode flight --config config.local.json --bind 127.0.0.1 --port 8080
   goto :end
 )
 if /I "%MODE%"=="ardupilot" (
   echo === Starting Daloft GCS [ArduPilot LIVE] at http://127.0.0.1:8080 ^(pass: daloft_aero^) ===
   start "" "http://127.0.0.1:8080"
-  python server.py --source live --stack ardupilot --control-mode flight --config config.local.json --bind 0.0.0.0 --port 8080
+  python server.py --source live --stack ardupilot --control-mode flight --config config.local.json --bind 127.0.0.1 --port 8080
   goto :end
 )
 if /I "%MODE%"=="demo" (

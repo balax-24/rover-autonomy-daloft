@@ -6,6 +6,28 @@ from threading import Lock
 from time import monotonic
 
 
+_S = math.sqrt(0.5)
+
+
+def _qmul(a, b):
+    aw, ax, ay, az = a
+    bw, bx, by, bz = b
+    return (
+        aw * bw - ax * bx - ay * by - az * bz,
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+    )
+
+
+def quat_flu_enu_to_frd_ned(q):
+    """ROS (body FLU -> world ENU) quaternion w,x,y,z -> MAVLink (body FRD -> world NED), w >= 0."""
+    out = _qmul(_qmul((0.0, _S, _S, 0.0), q), (0.0, 1.0, 0.0, 0.0))
+    norm = math.sqrt(sum(c * c for c in out)) or 1.0
+    out = [c / norm for c in out]
+    return [-c for c in out] if out[0] < 0.0 else out
+
+
 class ExternalNavBridge:
     """Receives timestamped local odometry (NED meters, m/s, quaternion) over UDP JSON and checks freshness."""
 
@@ -35,6 +57,8 @@ class ExternalNavBridge:
                 pos = data["position_ned"]
                 vel = data.get("velocity_ned", [0.0, 0.0, 0.0])
             quat = data.get("q", [1.0, 0.0, 0.0, 0.0])
+            if (frame == "enu" or "position_enu" in data) and data.get("q_frame") != "frd_ned" and len(quat) == 4:
+                quat = quat_flu_enu_to_frd_ned([float(c) for c in quat])
             quality = float(data.get("quality", 1.0))
             cov_xy = float(data.get("cov_xy", 0.02))
             if len(pos) != 3 or len(vel) != 3 or len(quat) != 4:

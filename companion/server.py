@@ -221,6 +221,12 @@ def main():
             settings = live_settings(args.config)
         except (ValueError, OSError) as err:
             parser.error(str(err))
+        if (
+            args.control_mode == "flight" and os.environ.get("DALOFT_SIM") != "1"
+            and args.bind not in ("127.0.0.1", "localhost", "::1")
+            and token in ("daloft_aero", "CHANGE_ME_BEFORE_FLIGHT")
+        ):
+            parser.error("Set a private DALOFT_TOKEN before exposing flight control on the network (the default pass is public)")
         nav_mode = settings.get("nav_mode", "gnss")
         mission = Mission(
             args.source,
@@ -250,6 +256,10 @@ def main():
             allow_disarmed_bench_takeover=settings.get("allow_disarmed_bench_takeover", False),
             allow_auto_takeoff=settings.get("allow_auto_takeoff", False),
             allow_auto_landing=settings.get("allow_auto_landing", False),
+            precision_landing=settings.get("precision_landing", False),
+            reacquire_timeout_s=settings.get("reacquire_timeout_s", 6.0),
+            min_camera_fps=settings.get("min_camera_fps", 5.0),
+            adapt_sim_time=settings.get("adapt_sim_time", False),
         )
         cam_src = (os.environ.get("DALOFT_RTSP_URL") or os.environ.get("DALOFT_CAMERA_SOURCE") or settings.get("camera") or "").strip()
         mission.set_link_info(telemetry_endpoint=settings["telemetry"], camera_source=cam_src)

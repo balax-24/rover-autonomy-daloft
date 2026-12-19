@@ -518,6 +518,7 @@ def truth_and_vio_loop(state: BridgeState, gps_denied: bool, vio_port: int, stop
                     "position_enu": list(drone),
                     "velocity_enu": list(dvel),
                     "q": flu_enu_to_frd_ned_quat(dquat_enu),
+                    "q_frame": "frd_ned",  # already converted; ExternalNavBridge must not convert again
                     "quality": 0.96,
                     "cov_xy": 0.01,
                 }).encode("utf-8")

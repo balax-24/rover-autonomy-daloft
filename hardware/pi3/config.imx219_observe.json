@@ -47,5 +47,10 @@
   "allow_auto_takeoff": false,
   "allow_auto_landing": false,
   "tag_nthreads": 2,
-  "tag_quad_decimate": 2.0
+  "tag_quad_decimate": 2.0,
+  "precision_landing": false,
+  "reacquire_timeout_s": 6.0,
+  "min_camera_fps": 3.0,
+  "camera_latency_s": 0.0,
+  "adapt_sim_time": false
 }

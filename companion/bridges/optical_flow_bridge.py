@@ -1,5 +1,9 @@
 """Downward-camera Optical Flow + Rangefinder bridge -> Daloft ExternalNavBridge.
 
+BENCH / EXPERIMENTAL ONLY - DO NOT FLY ON THIS. It uses a fixed height, no gyro/tilt
+compensation, identity attitude and a constant z, which a flight controller fusing external
+vision will trust. For flight use an FC-attached flow sensor + rangefinder or real VIO.
+
 Estimates horizontal ground-track velocity from sparse Lucas-Kanade feature flow
 scaled by downward rangefinder AGL, integrates dead-reckoned NED displacement,
 and streams UDP odometry packets to ExternalNavBridge (default 127.0.0.1:14600).
@@ -21,9 +25,9 @@ def flow_px_to_velocity_mps(
     """Convert mean image-plane displacement (px) into ground velocity (vx_n, vy_e) m/s."""
     if dt_s <= 1e-4 or agl_m <= 0.05 or focal_px <= 1.0:
         return 0.0, 0.0
-    # When drone translates +X (forward), stationary ground features shift downward (-dy_px or +dy_px depending on mount).
-    # Standard downward nadir mount: top of image is nose (+forward), right is starboard (+right).
-    vx = (-float(mean_dy_px) / float(focal_px)) * float(agl_m) / float(dt_s)
+    # Nadir mount: top of image is nose (+forward), right is starboard (+right). Flying forward moves
+    # ground features toward the image bottom (+dy), flying right moves them left (-dx).
+    vx = (float(mean_dy_px) / float(focal_px)) * float(agl_m) / float(dt_s)
     vy = (-float(mean_dx_px) / float(focal_px)) * float(agl_m) / float(dt_s)
     return round(vx, 4), round(vy, 4)
 
@@ -41,6 +45,7 @@ def run_camera_flow_bridge(
     except ImportError as exc:
         raise RuntimeError("OpenCV + numpy are required for camera optical-flow tracking.") from exc
 
+    print("WARNING: optical_flow_bridge is BENCH ONLY (fixed AGL, no tilt compensation); never fly on it.")
     src = int(camera_src) if camera_src.isdigit() else camera_src
     cap = cv2.VideoCapture(src)
     if not cap.isOpened():

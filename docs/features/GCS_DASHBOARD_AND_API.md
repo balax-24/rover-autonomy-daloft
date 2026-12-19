@@ -10,7 +10,7 @@
   - Live SVG Artificial Horizon (`roll`, `pitch`, `yaw`), FC Heartbeat Rx/Tx counters, Stack Match, Armed/Mode, GNSS Fix/Sats/HDOP, Battery, Altitude/Speed, and Setpoint vector cards.
   - Tabbed **Events** + **FC `STATUSTEXT` Log** console.
   - 16:9 Camera HUD with live target dot and `1×` / `2×` / `3×` segmented zoom selector.
-  - Polished token input shell (`daloft_aero` prefilled, Show/Hide, Clear, `READY` badge) and optional partial Geometry input cards (`mm` unit suffix).
+  - Polished token input shell (Show/Hide, Clear, `READY` badge) and optional partial Geometry input cards (`mm` unit suffix).
 
 ## 2. HTTP Endpoint Contract
 
@@ -75,7 +75,7 @@ Polled every `750 ms`. Returns JSON snapshot:
 }
 ```
 
-### `POST /api/mission` (requires `X-Daloft-Token`, default `daloft_aero`)
+### `POST /api/mission` (requires `X-Daloft-Token`, value of `DALOFT_TOKEN`; `daloft_aero` only for localhost/SITL)
 - Body: `{"action": "prepare" | "engage" | "manual_takeover" | "abort" | "reset_latch"}`
 - Responses: `200 {"ok": true, "reason": "..."}` | `403` (bad pass) | `400` (bad JSON/action) | `409` (preflight or state lock rejected).
 

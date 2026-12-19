@@ -2,9 +2,24 @@
 
 [![Daloft Verification CI](https://github.com/balax-24/rover-autonomy-daloft/actions/workflows/ci.yml/badge.svg)](https://github.com/balax-24/rover-autonomy-daloft/actions/workflows/ci.yml)
 
-**About:** Production companion-computer autonomy stack for **Raspberry Pi 5 + SIYI A8 Mini gimbal camera**, supporting both **PX4 (`OFFBOARD` / `AUTO.LAND`)** and **ArduPilot Copter (`GUIDED` / `LAND`)**. Designed for high-altitude (`20–70+ m`) autonomous takeoff, GPS-denied visual navigation (`OpenVINS` / optical flow + rangefinder), `AprilTag 36h11` moving-rover velocity matching, cone-guarded QR deck descent (`DESC`), and fail-closed human takeover safety.
+**About:** Companion-computer autonomy stack (pre-hardware-validation) for **Raspberry Pi 5 / Pi 3 + SIYI A8 Mini gimbal camera**, supporting both **PX4 (`OFFBOARD` / `AUTO.LAND`)** and **ArduPilot Copter (`GUIDED` / `LAND`)**. Designed for high-altitude (`20–70+ m`) autonomous takeoff, GPS-denied visual navigation (`OpenVINS` / optical flow + rangefinder), `AprilTag 36h11` moving-rover velocity matching, cone-guarded QR deck descent (`DESC`), and fail-closed human takeover safety.
 
 > **Current Release Posture:** All core companion software, 20 Hz closed-loop simulation physics checks (`6/6`), and regression suites (`22/22`) are complete and passing. Live moving-deck descent remains **locked (`allow_auto_landing: false`)** in `config.example.json` until props-off bench checks ([docs/PROPS_OFF_VALIDATION.md](docs/PROPS_OFF_VALIDATION.md)), camera calibration, and staged outdoor flights pass on the target airframe.
+
+---
+
+## Bring-up order and known limits
+
+Only Gazebo/SITL has been run so far; nothing here is flight-proven. Suggested order: props-off bench
+(`bench_check.py`, gimbal tilt test, camera latency/zoom checks) -> CUAV X7 Plus on PX4 with GNSS
+(`nav_mode: gnss`) -> GPS-denied with real VIO or an FC-attached flow sensor + rangefinder -> Kite H7.
+
+- **GPS-denied needs a horizontal position/velocity source for the FC** (VIO into `ODOMETRY`, or flow + rangefinder on the FC). Vision of the tag alone cannot hold PX4 `OFFBOARD` velocity control. `bridges/optical_flow_bridge.py` is bench-only.
+- **Raspberry Pi:** Pi 5 is the flight target. Pi 3 is supported at reduced resolution (`detect_width`, `quad_decimate`); expect roughly 10 m detection range with a 0.5 m tag and a lower frame rate. Preflight blocks below `min_camera_fps`.
+- **Zoom is disabled by default** (`search_zoom_factor: 1.0`): digital zoom turns off metric pose and its state is not read back from the gimbal.
+- **Landing on a moving rover:** plain PX4 `AUTO.LAND` does not follow the rover. Set `precision_landing: true` (PX4 `AUTO.PRECLAND`, needs `PLD_*` params) or ArduPilot `PLND_*` and verify in SITL first.
+- **Tag loss** holds position and re-acquires for `reacquire_timeout_s` before handing back to the pilot. Failure fallback is `ALTCTL`/`ALT_HOLD` when not on GNSS.
+- See [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) for the full review and open items.
 
 ---
 
@@ -56,7 +71,7 @@ python3 -m venv .venv
 pip install -r requirements.txt
 
 # 1. Edit config.example.json -> config.local.json (telemetry endpoint, baud, camera RTSP URL or index)
-# 2. Launch real-hardware GCS (defaults to --source live --control-mode flight, fixed pass: daloft_aero)
+# 2. Launch real-hardware GCS (defaults to --source live --control-mode flight; set a private DALOFT_TOKEN before using --bind 0.0.0.0)
 python server.py --stack px4 --config config.local.json --bind 0.0.0.0 --port 8080
 ```
 
@@ -70,6 +85,7 @@ python server.py --stack px4 --config config.local.json --bind 0.0.0.0 --port 80
 ## Contributors & Maintainers
 
 - **Balaharish S** ([@balax-24](https://github.com/balax-24)) — UAV Intern (Daloft Aerospace).
+- **Dhiraj J S** ([@DHIRAJ-J-S](https://github.com/DHIRAJ-J-S)) — UAV Intern (Daloft Aerospace).
 
 ### Suggested GitHub "About" Sidebar Metadata
 - **Description:** `Autonomous PX4/ArduPilot Raspberry Pi 5 companion stack for high-altitude (20-70m+) GPS-denied flight, AprilTag moving-rover tracking, cone-guarded QR descent, and fail-safe takeover.`

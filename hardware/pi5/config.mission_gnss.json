@@ -10,7 +10,7 @@
   "siyi_host": "192.168.144.25",
   "siyi_port": 37260,
   "default_gimbal_pitch_deg": -45.0,
-  "search_zoom_factor": 2.0,
+  "search_zoom_factor": 1.0,
   "coarse_approach_alt_m": 12.0,
   "hfov_deg": 81.0,
   "yolo_model_path": "",
@@ -44,5 +44,10 @@
   "allow_auto_takeoff": false,
   "allow_auto_landing": false,
   "tag_nthreads": 4,
-  "tag_quad_decimate": 1.0
+  "tag_quad_decimate": 1.0,
+  "precision_landing": false,
+  "reacquire_timeout_s": 6.0,
+  "min_camera_fps": 5.0,
+  "camera_latency_s": 0.2,
+  "adapt_sim_time": false
 }

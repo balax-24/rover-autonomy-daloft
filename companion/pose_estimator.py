@@ -67,6 +67,12 @@ class MarkerPoseEstimator:
 
         if self.calibrated:
             cam_mtx = np.array(self.calibration["camera_matrix"], dtype=np.float64)
+            cal_size = self.calibration.get("image_size")
+            if cal_size and (int(cal_size[0]), int(cal_size[1])) != (width, height):
+                # stream/detect resolution differs from the calibration resolution
+                sx, sy = width / float(cal_size[0]), height / float(cal_size[1])
+                cam_mtx[0, :] *= sx
+                cam_mtx[1, :] *= sy
             dist = np.array(self.calibration.get("dist_coeffs", [0.0] * 5), dtype=np.float64)
             return cam_mtx, dist
         fx = (width / 2.0) / math.tan(math.radians(self.hfov_deg / 2.0))

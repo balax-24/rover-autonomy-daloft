@@ -414,6 +414,7 @@ class TakeoverTests(unittest.TestCase):
         m.telemetry("px4", False, "POSCTL")
         m.update_position(alt_m=0.0)
         m.vision(False, False, fps=30.0)
+        m.update_ground_amsl(488.0)
 
         self.assertTrue(m.action("auto_launch")[0])
         self.assertEqual(m.snapshot()["phase"], "arming")
@@ -530,6 +531,7 @@ class TakeoverTests(unittest.TestCase):
         # Provide healthy VIO + EKF -> auto_launch up to 55m succeeds
         m.update_external_nav(True, age_ms=20.0, quality=0.95, cov_xy=0.05)
         m.update_ekf_status(True, variance=0.1)
+        m.update_ground_amsl(488.0)
         self.assertTrue(m.action("auto_launch")[0])
         m.telemetry("px4", True, "POSCTL")
         self.assertEqual(m.snapshot()["phase"], "taking_off")
@@ -719,7 +721,7 @@ class TakeoverTests(unittest.TestCase):
         pkt = odom_to_udp_payload(1.0, 2.0, 10.0, 0.2, 0.1, 0.0, 1.0, 0.0, 0.0, 0.0, cov_xy=0.04)
         self.assertEqual(pkt["frame"], "enu")
         self.assertEqual(pkt["position_enu"], [1.0, 2.0, 10.0])
-        vx_f, vy_f = flow_px_to_velocity_mps(10.0, -10.0, 0.1, 10.0, 500.0)
+        vx_f, vy_f = flow_px_to_velocity_mps(10.0, 10.0, 0.1, 10.0, 500.0)  # features move down+right = flying forward+left
         self.assertGreater(vx_f, 0.0)
         self.assertLess(vy_f, 0.0)
 
@@ -800,6 +802,211 @@ class TakeoverTests(unittest.TestCase):
         from pose_estimator import MarkerPoseEstimator
         est_pi3 = MarkerPoseEstimator(tag_edge_m=0.5, qr_edge_m=0.6, tag_nthreads=2, tag_quad_decimate=1.5)
         self.assertEqual((est_pi3.tag_nthreads, est_pi3.tag_quad_decimate), (2, 1.5))
+
+
+class AuditFixTests(unittest.TestCase):
+    def test_enu_flu_quaternion_converts_to_ned_frd(self):
+        import math
+        from navigation import quat_flu_enu_to_frd_ned
+        # level body facing East in ENU (identity) == yaw +90 deg in NED
+        q = quat_flu_enu_to_frd_ned([1.0, 0.0, 0.0, 0.0])
+        for got, want in zip(q, (math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5))):
+            self.assertAlmostEqual(got, want, places=6)
+        bridge = ExternalNavBridge()
+        self.assertTrue(bridge.ingest_dict({"frame": "enu", "position_enu": [1, 2, 3], "q": [1, 0, 0, 0]}))
+        self.assertAlmostEqual(bridge.latest["q"][3], math.sqrt(0.5), places=6)
+        self.assertTrue(bridge.ingest_dict({"frame": "ned", "position_ned": [1, 2, 3], "q": [1, 0, 0, 0]}))
+        self.assertEqual(bridge.latest["q"], [1.0, 0.0, 0.0, 0.0])
+
+    def test_estimator_health_uses_horizontal_position_bits(self):
+        from types import SimpleNamespace
+        from inputs import _handle_fc_message
+
+        def status(flags):
+            msg = SimpleNamespace(flags=flags, pos_horiz_accuracy=0.1)
+            msg.get_type = lambda: "ESTIMATOR_STATUS"
+            msg.get_srcSystem = lambda: 1
+            m = Mission("live", "px4")
+            _handle_fc_message(m, msg, {"system_id": 1}, None)
+            return m.ekf_horiz_ok
+
+        self.assertFalse(status(0x02 | 0x04))  # horizontal + VERTICAL velocity only
+        self.assertTrue(status(0x02 | 0x08))
+        self.assertTrue(status(0x02 | 0x10))
+
+    def test_calibration_scales_to_frame_size(self):
+        est = MarkerPoseEstimator(calibration={
+            "image_size": [1920, 1080],
+            "camera_matrix": [[1000.0, 0.0, 960.0], [0.0, 1000.0, 540.0], [0.0, 0.0, 1.0]],
+            "dist_coeffs": [0.0] * 5,
+        })
+        mtx, _ = est._camera_matrix(960, 540)
+        self.assertEqual((mtx[0, 0], mtx[1, 1], mtx[0, 2], mtx[1, 2]), (500.0, 500.0, 480.0, 270.0))
+        mtx, _ = est._camera_matrix(1920, 1080)
+        self.assertEqual(mtx[0, 0], 1000.0)
+
+    def test_gimbal_poll_skips_command_acks(self):
+        import struct
+        from siyi_gimbal import SiyiGimbalClient
+        srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.settimeout(1.0)
+
+        def serve():
+            try:
+                for _ in range(2):
+                    data, addr = srv.recvfrom(256)
+                    if data[7] == 0x0D:
+                        srv.sendto(build_siyi_packet(0x0D, struct.pack("<hhhhhh", 0, -450, 5, 0, 0, 0)), addr)
+                    else:
+                        srv.sendto(build_siyi_packet(data[7], b"\x01"), addr)  # ACK arrives first
+            except OSError:
+                pass
+
+        t = Thread(target=serve, daemon=True)
+        t.start()
+        gimbal = SiyiGimbalClient(host="127.0.0.1", port=srv.getsockname()[1])
+        gimbal.request_pitch(-45.0)
+        ok, pitch, roll, _ = gimbal.poll_and_command(timeout_s=0.5)
+        t.join(1.5)
+        srv.close()
+        self.assertTrue(ok)
+        self.assertEqual((pitch, roll), (-45.0, 0.5))
+
+    def test_px4_takeoff_altitude_is_amsl_and_modes_exist(self):
+        from inputs import PX4_MODES, ARDUPILOT_MODES, _send_fc_command
+
+        calls = []
+        mav = SimpleNamespace_cmd(calls)
+        takeoff = lambda: [c for c in calls if c[2] == 22][-1][-1]  # MAV_CMD_NAV_TAKEOFF param7
+        _send_fc_command(mav, "px4", 1, "takeoff", 25.0, ground_amsl_m=488.0)
+        self.assertEqual(takeoff(), 513.0)
+        _send_fc_command(mav, "px4", 1, "takeoff", 25.0)
+        self.assertNotEqual(takeoff(), takeoff())  # NaN -> PX4 MIS_TAKEOFF_ALT
+        self.assertEqual(PX4_MODES["ALTCTL"], (2, 0))
+        self.assertEqual(PX4_MODES["AUTO.PRECLAND"], (4, 9))
+        self.assertEqual(ARDUPILOT_MODES["ALT_HOLD"], 2)
+
+    def test_px4_auto_launch_blocked_without_ground_amsl(self):
+        m = Mission("live", "px4", control_mode="flight", allow_auto_takeoff=True)
+        m.telemetry("px4", False, "POSCTL")
+        m.update_position(alt_m=0.0)
+        m.vision(False, False, fps=30.0)
+        ok, msg = m.action("auto_launch")
+        self.assertFalse(ok)
+
+    def test_lost_tag_recovery_heads_back_toward_last_rover_fix(self):
+        t = [100.0]
+        m = Mission("live", "px4", clock=lambda: t[0], control_mode="flight")
+        m.update_position(alt_m=5.0, x_n=12.0, y_e=0.0); m.yaw_deg = 0.0
+        m.last_rover_ned = (t[0], 10.0, 0.0)  # rover was 2 m behind (north is forward at yaw 0)
+        vx, vy = m._recover_toward_last_rover()
+        self.assertLess(vx, 0.0)
+        self.assertAlmostEqual(vy, 0.0, places=2)
+        t[0] += 20.0  # fix too old: stay put
+        m.update_position(alt_m=5.0, x_n=12.0, y_e=0.0); m.yaw_deg = 0.0
+        self.assertEqual(m._recover_toward_last_rover(), (0.0, 0.0))
+
+    def test_gimbal_pitch_is_interpolated_at_frame_capture_time(self):
+        from inputs import pitch_at
+
+        hist = [(10.0, -45.0), (10.4, -85.0)]
+        self.assertEqual(pitch_at([], 5.0, -45.0), -45.0)
+        self.assertAlmostEqual(pitch_at(hist, 10.2, 0.0), -65.0)
+        self.assertEqual(pitch_at(hist, 9.0, 0.0), -45.0)  # older than history
+        self.assertEqual(pitch_at(hist, 11.0, 0.0), -85.0)  # newer than history
+
+    def test_old_fix_is_projected_to_the_current_drone_pose(self):
+        now = [100.0]
+        m = Mission("live", "px4", clock=lambda: now[0], control_mode="flight")
+        m.yaw_deg = 0.0
+        m.update_position(alt_m=5.0, x_n=0.0, y_e=0.0)
+        now[0] = 101.5
+        m.update_position(alt_m=5.0, x_n=2.0, y_e=0.0)  # flew 2 m north since the frame was captured
+        fix, projected = m._project_to_now((5.0, 0.5, 4.0), capture_ts=100.0)
+        self.assertTrue(projected)
+        self.assertAlmostEqual(fix[0], 3.0, places=2)
+        self.assertAlmostEqual(fix[1], 0.5, places=2)
+        self.assertEqual(m._project_to_now((5.0, 0.0, 4.0), capture_ts=90.0)[1], False)  # no pose that old
+
+    def test_already_converted_quaternion_is_not_converted_twice(self):
+        bridge = ExternalNavBridge()
+        q = [0.7071067811865476, 0.0, 0.0, 0.7071067811865476]
+        self.assertTrue(bridge.ingest_dict({"frame": "enu", "position_enu": [0, 0, 5], "q": q, "q_frame": "frd_ned"}))
+        self.assertEqual(bridge.latest["q"], q)
+
+    def test_descent_on_image_offset_alone_never_descends(self):
+        t = [100.0]
+        m = Mission("live", "px4", clock=lambda: t[0], control_mode="flight", allow_auto_landing=True, commit_height_m=1.2)
+        m.fc = (t[0], "px4", True, "OFFBOARD", 4)
+        m.phase, m.control_owner = "descend", "companion_onboard"
+        m.camera = m.tag = m.qr = t[0]
+        m.position_ts = m.rangefinder_ts = t[0]
+        m.altitude_m = m.rangefinder_m = 4.0
+        m.target_offset = (0.1, 0.0)  # no metric pose (e.g. gimbal link lost)
+        sp = m.fresh_setpoint()
+        self.assertIsNotNone(sp)
+        self.assertEqual(sp[2], 0.0)
+
+    def test_fallback_holds_position_only_when_gps_denied_source_is_healthy(self):
+        t = [100.0]
+        m = Mission("live", "px4", clock=lambda: t[0], nav_mode="vio_external")
+        m.fc = (t[0], "px4", True, "OFFBOARD", 4)
+        m.ext_nav_ts, m.ext_nav_ok, m.position_ts = t[0], True, t[0]
+        self.assertEqual(m._fallback_mode(), "POSCTL")
+        m.ext_nav_ok = False
+        self.assertEqual(m._fallback_mode(), "ALTCTL")
+
+    def test_gps_denied_fallback_is_altitude_hold(self):
+        self.assertEqual(Mission("live", "px4", nav_mode="vio_external")._fallback_mode(), "ALTCTL")
+        self.assertEqual(Mission("live", "ardupilot", nav_mode="vio_external")._fallback_mode(), "ALT_HOLD")
+        self.assertEqual(Mission("live", "px4")._fallback_mode(), "POSCTL")
+
+
+class SimpleNamespace_cmd:
+    def __init__(self, calls):
+        self.calls = calls
+
+    def command_long_send(self, *args):
+        self.calls.append(args)
+
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:  # CI runs without optional vision deps
+    cv2 = None
+
+
+@unittest.skipUnless(cv2 is not None and hasattr(cv2, "aruco"), "needs opencv + aruco")
+class SyntheticTagPoseTests(unittest.TestCase):
+    def test_rendered_tag_pose_matches_ground_truth_in_body_frd(self):
+        import math
+        from inputs import _make_outdoor_aruco_detector
+
+        w, h = 1920, 1080
+        f = (w / 2) / math.tan(math.radians(81 / 2))
+        k = np.array([[f, 0, w / 2], [0, f, h / 2], [0, 0, 1.0]])
+        dic = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
+        marker = cv2.copyMakeBorder(cv2.aruco.generateImageMarker(dic, 0, 240), 40, 40, 40, 40, cv2.BORDER_CONSTANT, value=255)
+        s, half = marker.shape[0], 0.5 / 2 / (240 / 320)
+        corners3d = np.array([[-half, -half, 0], [half, -half, 0], [half, half, 0], [-half, half, 0]], float)
+        est = MarkerPoseEstimator(tag_edge_m=0.5, qr_edge_m=0.6, hfov_deg=81.0)
+        detector = _make_outdoor_aruco_detector(cv2, dic)
+        for pitch in (-45.0, -90.0):
+            t = (1.5, -0.8, 9.0)  # camera optical frame: right, down, forward
+            cam = (cv2.Rodrigues(np.array([0.2, -0.15, 0.6]))[0] @ corners3d.T).T + np.array(t)
+            px = (k @ cam.T).T
+            px = (px[:, :2] / px[:, 2:3]).astype(np.float32)
+            m = cv2.getPerspectiveTransform(np.array([[0, 0], [s, 0], [s, s], [0, s]], np.float32), px)
+            img = np.full((h, w), 120, np.uint8)
+            warped = cv2.warpPerspective(marker, m, (w, h), borderValue=120)
+            mask = cv2.warpPerspective(np.full((s, s), 255, np.uint8), m, (w, h))
+            img[mask > 0] = warped[mask > 0]
+            res = est.detect_and_estimate(cv2.cvtColor(img, cv2.COLOR_GRAY2BGR), detector, cv2.QRCodeDetector(), 0, "x", gimbal_pitch_deg=pitch)
+            want = MarkerPoseEstimator.cam_to_body_frd(*t, pitch)
+            self.assertIsNotNone(res["tag_body_frd"])
+            self.assertLess(math.dist(res["tag_body_frd"], want), 0.03 * math.dist((0, 0, 0), want))
 
 
 if __name__ == "__main__":

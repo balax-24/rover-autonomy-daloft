@@ -47,7 +47,7 @@ Copy `config.example.json` to `config.local.json` and edit for your bench or air
 
 ## 3. Running the Companion Server
 
-Default operator access pass is fixed to **`daloft_aero`** (overrideable via `DALOFT_TOKEN` env var if desired).
+Operator access pass is the `DALOFT_TOKEN` env var (the public `daloft_aero` default only works on localhost/SITL).
 
 - **Real Drone / Live Hardware (Flight Control Enabled):**
   ```sh
@@ -64,7 +64,7 @@ Default operator access pass is fixed to **`daloft_aero`** (overrideable via `DA
   python server.py --stack px4 --source demo --control-mode observe
   ```
 
-Open **`http://<host-ip>:8080`** on desktop or phone. The pass box is prefilled with `daloft_aero`.
+Open **`http://<host-ip>:8080`** on desktop or phone. Enter your `DALOFT_TOKEN` in the pass box.
 
 ---
 

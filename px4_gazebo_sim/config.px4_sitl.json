@@ -52,5 +52,10 @@
   "record_blackbox": true,
   "allow_disarmed_bench_takeover": false,
   "allow_auto_takeoff": true,
-  "allow_auto_landing": true
+  "allow_auto_landing": true,
+  "precision_landing": false,
+  "reacquire_timeout_s": 6.0,
+  "min_camera_fps": 0.0,
+  "camera_latency_s": 1.6,
+  "adapt_sim_time": true
 }

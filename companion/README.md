@@ -21,7 +21,7 @@ python server.py --stack px4 --config config.local.json --bind 0.0.0.0 --port 80
 
 - Use `--stack ardupilot` for ArduPilot Copter.
 - Use `--control-mode observe` for strictly passive read-only observation (zero MAVLink TX).
-- Default operator pass (`X-Daloft-Token`) is **`daloft_aero`** (override via `DALOFT_TOKEN` env var).
+- Operator pass (`X-Daloft-Token`) is the `DALOFT_TOKEN` env var. The built-in `daloft_aero` default is for localhost/SITL only; the server refuses it on a network bind for real flight.
 - `--source demo` is permitted **only** with `--control-mode observe`; `--control-mode flight` always enforces live hardware preflight checks.
 
 ---

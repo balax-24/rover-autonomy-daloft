@@ -75,7 +75,7 @@ sudo nmcli con up "Wired connection 1"
 ```bash
 bash hardware/pi3/start_pi3.sh observe px4 8080
 ```
-Open `http://<pi3-ip>:8080` (token `daloft_aero`). Verify all gates (`flight_controller`, `fc_sensors`, `camera`, `rover_tag`, `rover_qr`) turn green when showing the AprilTag and then the QR pad.
+Open `http://<pi3-ip>:8080` (token = your `DALOFT_TOKEN`). Verify all gates (`flight_controller`, `fc_sensors`, `camera`, `rover_tag`, `rover_qr`) turn green when showing the AprilTag and then the QR pad.
 
 ### Stage 3 — First Outdoor Flight (RC Safety Pilot Ready!)
 1. **Before unlocking autonomy:** Fly a normal manual hover in `POSCTL` / `LOITER` to verify drone trim, rangefinder readings, and RC mode switch (`POSCTL` instant takeover).
